@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../backend/query_service.dart';
 import '../../backend/task_service.dart';
 import '../../models/employee_model.dart';
+import '../../models/query_model.dart';
 import '../../models/task_model.dart';
 import '../../theme/app_theme.dart';
 
@@ -22,6 +23,11 @@ class _DashboardViewState extends State<DashboardView> {
   Map<String, int> _counts = {};
   List<Map<String, dynamic>> _deptStats = [];
   bool _loading = true;
+
+  final Set<int> _expandedRows = {};
+  final Map<int, List<TaskModel>> _rowTasks = {};
+  final Map<int, Map<String, QueryModel>> _rowQueryMap = {};
+  final Set<int> _loadingRows = {};
 
   @override
   void initState() {
@@ -243,17 +249,55 @@ class _DashboardViewState extends State<DashboardView> {
     );
   }
 
+  void _toggleRowExpansion(int index) {
+    final stat = _deptStats[index];
+    if (_expandedRows.contains(index)) {
+      setState(() => _expandedRows.remove(index));
+    } else {
+      setState(() => _expandedRows.add(index));
+      if (!_rowTasks.containsKey(index)) {
+        _loadRowTasks(index, stat);
+      }
+    }
+  }
+
+  Future<void> _loadRowTasks(int index, Map<String, dynamic> stat) async {
+    setState(() => _loadingRows.add(index));
+    try {
+      List<TaskModel> tasks;
+      if (stat['isExecutive'] == true && stat['userId'] != null) {
+        tasks = await _taskService.getTasksAssignedTo(stat['userId'] as String);
+      } else {
+        tasks = await _taskService.getTasksByDepartment(stat['department'] as String);
+      }
+      final taskIds = tasks.map((t) => t.id).toSet();
+      final openQueries = await _queryService.getOpenQueries();
+      final qMap = <String, QueryModel>{};
+      for (final q in openQueries) {
+        if (taskIds.contains(q.taskId)) {
+          qMap[q.taskId] = q;
+        }
+      }
+      setState(() {
+        _rowTasks[index] = tasks;
+        _rowQueryMap[index] = qMap;
+        _loadingRows.remove(index);
+      });
+    } catch (_) {
+      setState(() => _loadingRows.remove(index));
+    }
+  }
+
   Widget _departmentPerformanceTable() {
-    const normalHeaderStyle = TextStyle(
-      fontSize: 12,
-      fontWeight: FontWeight.w600,
-      color: AppColors.slate600,
-    );
-    const highlightHeaderStyle = TextStyle(
-      fontSize: 12,
-      fontWeight: FontWeight.w700,
-      color: AppColors.slate700,
-    );
+    const normalHeaderStyle = TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.slate600);
+    const highlightHeaderStyle = TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.slate700);
+
+    Widget headerCell(String text, {bool center = false, TextStyle? style}) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: center ? Center(child: Text(text, style: style ?? normalHeaderStyle)) : Text(text, style: style ?? normalHeaderStyle),
+      );
+    }
 
     return Container(
       decoration: BoxDecoration(
@@ -274,14 +318,7 @@ class _DashboardViewState extends State<DashboardView> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'Department Performance Matrix',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.slate900,
-                        ),
-                      ),
+                      const Text('Department Performance Matrix', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: AppColors.slate900)),
                       const SizedBox(height: 2),
                       Text(
                         _deptStats.isEmpty && !_loading
@@ -294,23 +331,13 @@ class _DashboardViewState extends State<DashboardView> {
                 ),
                 TextButton(
                   onPressed: () {},
-                  child: const Text(
-                    'View Full Reports',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.blue700,
-                    ),
-                  ),
+                  child: const Text('View Full Reports', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.blue700)),
                 ),
               ],
             ),
           ),
           if (_loading)
-            const Padding(
-              padding: EdgeInsets.all(32),
-              child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
-            )
+            const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
           else if (_deptStats.isEmpty)
             Padding(
               padding: const EdgeInsets.all(32),
@@ -327,45 +354,34 @@ class _DashboardViewState extends State<DashboardView> {
               ),
             )
           else
-            Table(
-              border: const TableBorder(
-                top: BorderSide(color: AppColors.slate200),
-                horizontalInside: BorderSide(color: AppColors.slate100),
-              ),
-              columnWidths: const {
-                0: FlexColumnWidth(1.3),
-                1: FlexColumnWidth(1.2),
-                2: FlexColumnWidth(0.55),
-                3: FlexColumnWidth(0.75),
-                4: FlexColumnWidth(0.9),
-                5: FlexColumnWidth(1.5),
-                6: FlexColumnWidth(1.6),
-                7: FlexColumnWidth(0.65),
-              },
+            Column(
               children: [
-                TableRow(
-                  decoration: const BoxDecoration(color: AppColors.slate50),
-                  children: [
-                    _tableCell(const Text('Department / Role', style: normalHeaderStyle), center: false),
-                    _tableCell(const Text('Head / Lead', style: normalHeaderStyle), center: false),
-                    _tableCell(const Text('Total', style: normalHeaderStyle), center: true),
-                    _tableCell(const Text('Completed', style: normalHeaderStyle), center: true),
-                    _tableCell(const Text('Pending', style: highlightHeaderStyle), center: true),
-                    _tableCell(const Text('Depends', style: highlightHeaderStyle), center: false),
-                    _tableCell(const Text('Reason', style: highlightHeaderStyle), center: false),
-                    _tableCell(const Text('Overdue', style: normalHeaderStyle), center: true),
-                  ],
+                // Header row
+                Container(
+                  decoration: const BoxDecoration(
+                    color: AppColors.slate50,
+                    border: Border(top: BorderSide(color: AppColors.slate200)),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(flex: 18, child: headerCell('Department / Role')),
+                      Expanded(flex: 6, child: headerCell('Total', center: true)),
+                      Expanded(flex: 8, child: headerCell('Completed', center: true)),
+                      Expanded(flex: 9, child: headerCell('Pending', center: true, style: highlightHeaderStyle)),
+                      Expanded(flex: 15, child: headerCell('Depends', style: highlightHeaderStyle)),
+                      Expanded(flex: 16, child: headerCell('Reason', style: highlightHeaderStyle)),
+                      Expanded(flex: 7, child: headerCell('Overdue', center: true)),
+                    ],
+                  ),
                 ),
+                // Data rows
                 ..._deptStats.asMap().entries.map((entry) {
                   final i = entry.key;
                   final r = entry.value;
                   final isExec = r['isExecutive'] == true;
                   final isEven = i.isEven;
-                  final rowBg = isExec
-                      ? const Color(0xFFF0F4FF)
-                      : isEven
-                          ? Colors.white
-                          : const Color(0xFFFAFAFA);
+                  final isExpanded = _expandedRows.contains(i);
+                  final rowBg = isExec ? const Color(0xFFF0F4FF) : isEven ? Colors.white : const Color(0xFFFAFAFA);
                   final total = r['total'] as int;
                   final completed = r['completed'] as int;
                   final pending = r['pending'] as int;
@@ -374,102 +390,323 @@ class _DashboardViewState extends State<DashboardView> {
                   final reason = r['depend_reason'] as String;
                   final hasDep = depends != '—';
 
-                  return TableRow(
-                    decoration: BoxDecoration(color: rowBg),
+                  return Column(
                     children: [
-                      _tableCell(
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (isExec) ...[
-                              Icon(
-                                r['department'] == 'Managing Director' ? Icons.shield_outlined : Icons.military_tech_outlined,
-                                size: 14,
-                                color: AppColors.blue700,
-                              ),
-                              const SizedBox(width: 6),
-                            ],
-                            Flexible(
-                              child: Text(
-                                r['department'] as String,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: isExec ? FontWeight.w700 : FontWeight.w600,
-                                  color: isExec ? AppColors.blue800 : AppColors.slate900,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      _tableCell(
-                        Text(r['hod'] as String, style: TextStyle(fontSize: 13, color: isExec ? AppColors.blue700 : AppColors.slate700, fontWeight: isExec ? FontWeight.w600 : FontWeight.w400)),
-                      ),
-                      _tableCell(
-                        Text('$total', style: const TextStyle(fontSize: 13, fontFamily: 'monospace', color: AppColors.slate700)),
-                        center: true,
-                      ),
-                      _tableCell(
-                        Text('$completed', style: const TextStyle(fontSize: 13, fontFamily: 'monospace', fontWeight: FontWeight.w600, color: AppColors.emerald700)),
-                        center: true,
-                      ),
-                      _tableCell(
-                        Text(
-                          '$pending',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontFamily: 'monospace',
-                            fontWeight: pending > 0 ? FontWeight.w700 : FontWeight.w400,
-                            color: pending > 0 ? const Color(0xFF92400E) : AppColors.slate400,
+                      InkWell(
+                        onTap: total > 0 ? () => _toggleRowExpansion(i) : null,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: isExpanded ? (isExec ? const Color(0xFFE0E7FF) : const Color(0xFFEFF6FF)) : rowBg,
+                            border: const Border(top: BorderSide(color: AppColors.slate100)),
                           ),
-                        ),
-                        center: true,
-                      ),
-                      _tableCell(
-                        hasDep
-                            ? _dependsChip(depends)
-                            : const Text('—', style: TextStyle(fontSize: 12, color: AppColors.slate400)),
-                      ),
-                      _tableCell(
-                        Text(
-                          reason,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: reason == '—' ? AppColors.slate400 : const Color(0xFF92400E),
-                            fontStyle: reason == '—' ? FontStyle.normal : FontStyle.italic,
-                          ),
-                          overflow: TextOverflow.ellipsis,
-                          maxLines: 2,
-                        ),
-                      ),
-                      _tableCell(
-                        overdue > 0
-                            ? Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                decoration: BoxDecoration(
-                                  color: AppColors.red50,
-                                  borderRadius: BorderRadius.circular(4),
-                                  border: Border.all(color: AppColors.red200),
-                                ),
-                                child: Text(
-                                  '$overdue',
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    fontFamily: 'monospace',
-                                    fontWeight: FontWeight.w700,
-                                    color: AppColors.red600,
+                          child: Row(
+                            children: [
+                              Expanded(
+                                flex: 18,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (total > 0) ...[
+                                        Icon(
+                                          isExpanded ? Icons.keyboard_arrow_down : Icons.keyboard_arrow_right,
+                                          size: 18,
+                                          color: isExec ? AppColors.blue700 : AppColors.slate500,
+                                        ),
+                                        const SizedBox(width: 4),
+                                      ] else
+                                        const SizedBox(width: 22),
+                                      if (isExec) ...[
+                                        Icon(
+                                          r['department'] == 'Managing Director' ? Icons.shield_outlined : Icons.military_tech_outlined,
+                                          size: 14,
+                                          color: AppColors.blue700,
+                                        ),
+                                        const SizedBox(width: 6),
+                                      ],
+                                      Flexible(
+                                        child: Text(
+                                          r['department'] as String,
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: isExec ? FontWeight.w700 : FontWeight.w600,
+                                            color: isExec ? AppColors.blue800 : AppColors.slate900,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
-                              )
-                            : const Text('—', style: TextStyle(fontSize: 12, color: AppColors.slate400)),
-                        center: true,
+                              ),
+                              Expanded(
+                                flex: 6,
+                                child: Center(child: Text('$total', style: const TextStyle(fontSize: 13, fontFamily: 'monospace', color: AppColors.slate700))),
+                              ),
+                              Expanded(
+                                flex: 8,
+                                child: Center(child: Text('$completed', style: const TextStyle(fontSize: 13, fontFamily: 'monospace', fontWeight: FontWeight.w600, color: AppColors.emerald700))),
+                              ),
+                              Expanded(
+                                flex: 9,
+                                child: Center(
+                                  child: Text(
+                                    '$pending',
+                                    style: TextStyle(
+                                      fontSize: 13, fontFamily: 'monospace',
+                                      fontWeight: pending > 0 ? FontWeight.w700 : FontWeight.w400,
+                                      color: pending > 0 ? const Color(0xFF92400E) : AppColors.slate400,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                flex: 15,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                                  child: hasDep
+                                      ? _dependsChip(depends)
+                                      : const Text('—', style: TextStyle(fontSize: 12, color: AppColors.slate400)),
+                                ),
+                              ),
+                              Expanded(
+                                flex: 16,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                                  child: Text(
+                                    reason,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: reason == '—' ? AppColors.slate400 : const Color(0xFF92400E),
+                                      fontStyle: reason == '—' ? FontStyle.normal : FontStyle.italic,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                    maxLines: 2,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                flex: 7,
+                                child: Center(
+                                  child: overdue > 0
+                                      ? Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                          decoration: BoxDecoration(
+                                            color: AppColors.red50,
+                                            borderRadius: BorderRadius.circular(4),
+                                            border: Border.all(color: AppColors.red200),
+                                          ),
+                                          child: Text('$overdue', style: const TextStyle(fontSize: 12, fontFamily: 'monospace', fontWeight: FontWeight.w700, color: AppColors.red600)),
+                                        )
+                                      : const Text('—', style: TextStyle(fontSize: 12, color: AppColors.slate400)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
+                      // Expanded task list
+                      if (isExpanded)
+                        _expandedTaskSection(i, r),
                     ],
                   );
                 }),
               ],
             ),
         ],
+      ),
+    );
+  }
+
+  Widget _expandedTaskSection(int index, Map<String, dynamic> stat) {
+    if (_loadingRows.contains(index)) {
+      return Container(
+        color: const Color(0xFFF8FAFC),
+        padding: const EdgeInsets.all(20),
+        child: const Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))),
+      );
+    }
+
+    final tasks = _rowTasks[index];
+    if (tasks == null || tasks.isEmpty) {
+      return Container(
+        color: const Color(0xFFF8FAFC),
+        padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 40),
+        child: const Text('No tasks found', style: TextStyle(fontSize: 12, color: AppColors.slate400)),
+      );
+    }
+
+    // Group tasks by assigned person
+    final grouped = <String, List<TaskModel>>{};
+    for (final t in tasks) {
+      final name = t.assignedToName ?? 'Unassigned';
+      grouped.putIfAbsent(name, () => []).add(t);
+    }
+
+    return Container(
+      decoration: const BoxDecoration(
+        color: Color(0xFFF8FAFC),
+        border: Border(top: BorderSide(color: AppColors.slate200, width: 0.5)),
+      ),
+      padding: const EdgeInsets.fromLTRB(32, 12, 20, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: grouped.entries.map((group) {
+          final personName = group.key;
+          final personTasks = group.value;
+
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Person name — vertical spanning cell
+                  Container(
+                    width: 120,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEEF2FF),
+                      borderRadius: const BorderRadius.only(topLeft: Radius.circular(6), bottomLeft: Radius.circular(6)),
+                      border: Border.all(color: AppColors.slate200),
+                    ),
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.person_outline, size: 18, color: AppColors.blue700),
+                            const SizedBox(height: 6),
+                            Text(
+                              personName,
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.blue800),
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '${personTasks.length} task${personTasks.length == 1 ? '' : 's'}',
+                              style: const TextStyle(fontSize: 10, color: AppColors.slate500),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  // Task table
+                  Expanded(
+                    child: Table(
+                      border: TableBorder(
+                        top: const BorderSide(color: AppColors.slate200),
+                        bottom: const BorderSide(color: AppColors.slate200),
+                        right: const BorderSide(color: AppColors.slate200),
+                        horizontalInside: const BorderSide(color: AppColors.slate100),
+                      ),
+                      columnWidths: const {
+                        0: FlexColumnWidth(0.3),
+                        1: FlexColumnWidth(0.7),
+                        2: FlexColumnWidth(2.2),
+                        3: FlexColumnWidth(0.7),
+                        4: FlexColumnWidth(1.0),
+                        5: FlexColumnWidth(1.2),
+                      },
+                      children: [
+                        TableRow(
+                          decoration: const BoxDecoration(color: AppColors.slate50),
+                          children: [
+                            _subHeaderCell('S.No'),
+                            _subHeaderCell('Date'),
+                            _subHeaderCell('Title'),
+                            _subHeaderCell('Status'),
+                            _subHeaderCell('Depends'),
+                            _subHeaderCell('Reason'),
+                          ],
+                        ),
+                        ...personTasks.asMap().entries.map((e) {
+                          final idx = e.key;
+                          final t = e.value;
+                          final sColor = t.isOverdue ? AppColors.red600 : t.status == 'completed' ? AppColors.emerald700 : t.status == 'in_progress' ? AppColors.blue700 : const Color(0xFFB45309);
+                          final qMap = _rowQueryMap[index] ?? {};
+                          final query = qMap[t.id];
+                          final depDept = query?.assignedToDepartment;
+                          final depName = query?.assignedToName;
+                          final depReason = query?.reason;
+                          final hasDep = query != null;
+                          final dependsText = hasDep
+                              ? (depDept != null && depDept.isNotEmpty
+                                  ? (depName != null && depName.isNotEmpty ? '$depDept ($depName)' : depDept)
+                                  : (depName ?? ''))
+                              : '—';
+
+                          return TableRow(
+                            decoration: BoxDecoration(color: idx.isEven ? Colors.white : const Color(0xFFFAFAFA)),
+                            children: [
+                              _subDataCell(Text('${idx + 1}', style: const TextStyle(fontSize: 11, color: AppColors.slate600)), center: true),
+                              _subDataCell(Text(
+                                '${t.dueDate.day.toString().padLeft(2, '0')}/${t.dueDate.month.toString().padLeft(2, '0')}/${t.dueDate.year}',
+                                style: TextStyle(fontSize: 10, fontFamily: 'monospace', color: t.isOverdue ? AppColors.red600 : AppColors.slate700),
+                              )),
+                              _subDataCell(Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(t.title, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.slate900), maxLines: 2, overflow: TextOverflow.ellipsis),
+                                  if (t.description != null && t.description!.isNotEmpty)
+                                    Text(t.description!, style: const TextStyle(fontSize: 10, color: AppColors.slate500), maxLines: 1, overflow: TextOverflow.ellipsis),
+                                ],
+                              )),
+                              _subDataCell(
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                  decoration: BoxDecoration(color: sColor.withAlpha(20), borderRadius: BorderRadius.circular(4)),
+                                  child: Text(
+                                    t.isOverdue ? 'Overdue' : t.status == 'pending' ? 'Pending' : t.status == 'in_progress' ? 'In Progress' : t.status == 'completed' ? 'Completed' : t.status,
+                                    style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: sColor),
+                                    textAlign: TextAlign.center,
+                                  ),
+                                ),
+                                center: true,
+                              ),
+                              _subDataCell(
+                                hasDep
+                                    ? Text(dependsText, style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w500, color: AppColors.blue800), maxLines: 2, overflow: TextOverflow.ellipsis)
+                                    : const Text('—', style: TextStyle(fontSize: 11, color: AppColors.slate400)),
+                              ),
+                              _subDataCell(Text(
+                                depReason ?? '—',
+                                style: TextStyle(fontSize: 10, color: hasDep ? const Color(0xFF92400E) : AppColors.slate400, fontStyle: hasDep ? FontStyle.italic : FontStyle.normal),
+                                maxLines: 2, overflow: TextOverflow.ellipsis,
+                              )),
+                            ],
+                          );
+                        }),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+
+  Widget _subHeaderCell(String text) {
+    return TableCell(
+      verticalAlignment: TableCellVerticalAlignment.middle,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        child: Text(text, style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: AppColors.slate600)),
+      ),
+    );
+  }
+
+  Widget _subDataCell(Widget child, {bool center = false}) {
+    return TableCell(
+      verticalAlignment: TableCellVerticalAlignment.middle,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        child: center ? Center(child: child) : child,
       ),
     );
   }
@@ -488,16 +725,6 @@ class _DashboardViewState extends State<DashboardView> {
         Text(dept, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.blue800)),
         Text(name, style: const TextStyle(fontSize: 11, color: AppColors.blue600)),
       ],
-    );
-  }
-
-  Widget _tableCell(Widget child, {bool center = false}) {
-    return TableCell(
-      verticalAlignment: TableCellVerticalAlignment.middle,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        child: center ? Center(child: child) : child,
-      ),
     );
   }
 }
@@ -524,7 +751,9 @@ class _CardDetailDialog extends StatefulWidget {
 }
 
 class _CardDetailDialogState extends State<_CardDetailDialog> {
+  final _queryService = QueryService();
   List<TaskModel> _tasks = [];
+  Map<String, QueryModel> _queryMap = {};
   bool _loading = true;
 
   @override
@@ -536,8 +765,17 @@ class _CardDetailDialogState extends State<_CardDetailDialog> {
   Future<void> _loadTasks() async {
     try {
       final tasks = await widget.taskService.getTasksForCard(widget.cardType, widget.userId);
+      final taskIds = tasks.map((t) => t.id).toSet();
+      final openQueries = await _queryService.getOpenQueries();
+      final qMap = <String, QueryModel>{};
+      for (final q in openQueries) {
+        if (taskIds.contains(q.taskId)) {
+          qMap[q.taskId] = q;
+        }
+      }
       setState(() {
         _tasks = tasks;
+        _queryMap = qMap;
         _loading = false;
       });
     } catch (_) {
@@ -635,12 +873,13 @@ class _CardDetailDialogState extends State<_CardDetailDialog> {
                   child: Table(
                     border: TableBorder.all(color: AppColors.slate200, borderRadius: BorderRadius.circular(8)),
                     columnWidths: const {
-                      0: FlexColumnWidth(0.8),
-                      1: FlexColumnWidth(2.2),
-                      2: FlexColumnWidth(1.2),
+                      0: FlexColumnWidth(0.4),
+                      1: FlexColumnWidth(0.8),
+                      2: FlexColumnWidth(2.0),
                       3: FlexColumnWidth(1.0),
-                      4: FlexColumnWidth(0.8),
-                      5: FlexColumnWidth(0.8),
+                      4: FlexColumnWidth(0.7),
+                      5: FlexColumnWidth(1.2),
+                      6: FlexColumnWidth(1.2),
                     },
                     children: [
                       TableRow(
@@ -649,12 +888,13 @@ class _CardDetailDialogState extends State<_CardDetailDialog> {
                           borderRadius: BorderRadius.only(topLeft: Radius.circular(8), topRight: Radius.circular(8)),
                         ),
                         children: [
-                          _headerCell('Task Code'),
+                          _headerCell('S.No'),
+                          _headerCell('Date'),
                           _headerCell('Title'),
-                          _headerCell('Assigned To'),
                           _headerCell('Department'),
                           _headerCell('Status'),
-                          _headerCell('Due Date'),
+                          _headerCell('Depends'),
+                          _headerCell('Reason'),
                         ],
                       ),
                       ..._tasks.asMap().entries.map((entry) {
@@ -662,12 +902,29 @@ class _CardDetailDialogState extends State<_CardDetailDialog> {
                         final task = entry.value;
                         final sColor = _statusColor(task);
                         final rowBg = i.isEven ? Colors.white : const Color(0xFFFAFAFA);
+                        final query = _queryMap[task.id];
+                        final hasDep = query != null;
+                        final depDept = query?.assignedToDepartment;
+                        final depName = query?.assignedToName;
+                        final depReason = query?.reason;
+                        final dependsText = hasDep
+                            ? (depDept != null && depDept.isNotEmpty
+                                ? (depName != null && depName.isNotEmpty ? '$depDept ($depName)' : depDept)
+                                : (depName ?? ''))
+                            : '—';
 
                         return TableRow(
                           decoration: BoxDecoration(color: rowBg),
                           children: [
                             _dataCell(
-                              Text(task.taskCode, style: const TextStyle(fontSize: 12, fontFamily: 'monospace', fontWeight: FontWeight.w600, color: AppColors.slate700)),
+                              Text('${i + 1}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: AppColors.slate600)),
+                              center: true,
+                            ),
+                            _dataCell(
+                              Text(
+                                _fmtDate(task.dueDate),
+                                style: TextStyle(fontSize: 11, fontFamily: 'monospace', color: task.isOverdue ? AppColors.red600 : AppColors.slate700, fontWeight: task.isOverdue ? FontWeight.w700 : FontWeight.w400),
+                              ),
                             ),
                             _dataCell(
                               Column(
@@ -679,9 +936,6 @@ class _CardDetailDialogState extends State<_CardDetailDialog> {
                                     Text(task.description!, style: const TextStyle(fontSize: 11, color: AppColors.slate500), maxLines: 1, overflow: TextOverflow.ellipsis),
                                 ],
                               ),
-                            ),
-                            _dataCell(
-                              Text(task.assignedToName ?? '—', style: const TextStyle(fontSize: 12, color: AppColors.slate700)),
                             ),
                             _dataCell(
                               Text(task.department, style: const TextStyle(fontSize: 12, color: AppColors.slate600)),
@@ -699,9 +953,21 @@ class _CardDetailDialogState extends State<_CardDetailDialog> {
                               center: true,
                             ),
                             _dataCell(
+                              hasDep
+                                  ? Text(
+                                      dependsText,
+                                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: AppColors.blue800),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                    )
+                                  : const Text('—', style: TextStyle(fontSize: 12, color: AppColors.slate400)),
+                            ),
+                            _dataCell(
                               Text(
-                                _fmtDate(task.dueDate),
-                                style: TextStyle(fontSize: 12, fontFamily: 'monospace', color: task.isOverdue ? AppColors.red600 : AppColors.slate700, fontWeight: task.isOverdue ? FontWeight.w700 : FontWeight.w400),
+                                depReason ?? '—',
+                                style: TextStyle(fontSize: 11, color: hasDep ? const Color(0xFF92400E) : AppColors.slate400, fontStyle: hasDep ? FontStyle.italic : FontStyle.normal),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
                           ],

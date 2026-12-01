@@ -333,6 +333,56 @@ class _DepartmentsViewState extends State<DepartmentsView>
                       style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, fontFamily: 'monospace', color: AppColors.slate600),
                     ),
                   ),
+                  const SizedBox(width: 6),
+                  PopupMenuButton<String>(
+                    onSelected: (v) {
+                      if (v == 'edit') {
+                        _showEditDepartmentDialog(dept);
+                      } else if (v == 'toggle') {
+                        _toggleDeptActive(dept);
+                      }
+                    },
+                    offset: const Offset(0, 36),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    elevation: 4,
+                    padding: EdgeInsets.zero,
+                    itemBuilder: (_) => [
+                      const PopupMenuItem(
+                        value: 'edit',
+                        height: 38,
+                        child: Row(
+                          children: [
+                            Icon(Icons.edit_outlined, size: 15, color: AppColors.slate600),
+                            SizedBox(width: 8),
+                            Text('Edit', style: TextStyle(fontSize: 13, color: AppColors.slate700)),
+                          ],
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'toggle',
+                        height: 38,
+                        child: Row(
+                          children: [
+                            Icon(
+                              dept.active ? Icons.block : Icons.check_circle_outline,
+                              size: 15,
+                              color: dept.active ? AppColors.red600 : AppColors.emerald700,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              dept.active ? 'Deactivate' : 'Activate',
+                              style: TextStyle(fontSize: 13, color: dept.active ? AppColors.red600 : AppColors.emerald700),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    child: Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(borderRadius: BorderRadius.circular(4)),
+                      child: const Icon(Icons.more_vert, size: 18, color: AppColors.slate400),
+                    ),
+                  ),
                 ],
               ),
             ],
@@ -367,6 +417,153 @@ class _DepartmentsViewState extends State<DepartmentsView>
     );
   }
 
+  Future<void> _toggleDeptActive(DepartmentModel dept) async {
+    try {
+      await _deptService.toggleActive(dept.id, !dept.active);
+      await _loadData();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('${dept.name} ${dept.active ? 'deactivated' : 'activated'}'),
+          behavior: SnackBarBehavior.floating,
+        ));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Failed: $e'),
+          backgroundColor: AppColors.red600,
+          behavior: SnackBarBehavior.floating,
+        ));
+      }
+    }
+  }
+
+  Future<void> _showEditDepartmentDialog(DepartmentModel dept) async {
+    final nameCtl = TextEditingController(text: dept.name);
+    final codeCtl = TextEditingController(text: dept.code);
+    final descCtl = TextEditingController(text: dept.description);
+    final formKey = GlobalKey<FormState>();
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Dialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        child: Container(
+          width: 420,
+          padding: const EdgeInsets.all(24),
+          child: Form(
+            key: formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(color: AppColors.blue50, borderRadius: BorderRadius.circular(8)),
+                      child: const Icon(Icons.edit_outlined, size: 18, color: AppColors.blue700),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('Edit Department', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.slate900)),
+                          Text('Update ${dept.name}', style: const TextStyle(fontSize: 11, color: AppColors.slate500)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                const Text('Department Name', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.slate700)),
+                const SizedBox(height: 6),
+                TextFormField(
+                  controller: nameCtl,
+                  validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
+                  style: const TextStyle(fontSize: 13),
+                  decoration: const InputDecoration(contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10)),
+                ),
+                const SizedBox(height: 14),
+                const Text('Code', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.slate700)),
+                const SizedBox(height: 6),
+                TextFormField(
+                  controller: codeCtl,
+                  validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
+                  textCapitalization: TextCapitalization.characters,
+                  inputFormatters: [LengthLimitingTextInputFormatter(10)],
+                  style: const TextStyle(fontSize: 13, fontFamily: 'monospace'),
+                  decoration: const InputDecoration(contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10)),
+                ),
+                const SizedBox(height: 14),
+                const Text('Description', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.slate700)),
+                const SizedBox(height: 6),
+                TextFormField(
+                  controller: descCtl,
+                  maxLines: 2,
+                  style: const TextStyle(fontSize: 13),
+                  decoration: const InputDecoration(contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10)),
+                ),
+                const SizedBox(height: 20),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    SizedBox(
+                      height: 36,
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 16), textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                        child: const Text('Cancel'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    SizedBox(
+                      height: 36,
+                      child: ElevatedButton.icon(
+                        onPressed: () async {
+                          if (!formKey.currentState!.validate()) return;
+                          try {
+                            final updates = <String, dynamic>{};
+                            final newName = nameCtl.text.trim();
+                            final newCode = codeCtl.text.trim().toUpperCase();
+                            final newDesc = descCtl.text.trim();
+                            if (newName != dept.name) updates['name'] = newName;
+                            if (newCode != dept.code) updates['code'] = newCode;
+                            if (newDesc != dept.description) updates['description'] = newDesc;
+                            if (updates.isNotEmpty) {
+                              await _deptService.updateDepartment(dept.id, updates);
+                            }
+                            if (ctx.mounted) Navigator.of(ctx).pop(true);
+                          } catch (e) {
+                            if (ctx.mounted) {
+                              ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
+                                content: Text('Failed: $e'),
+                                backgroundColor: AppColors.red600,
+                                behavior: SnackBarBehavior.floating,
+                              ));
+                            }
+                          }
+                        },
+                        icon: const Icon(Icons.save_outlined, size: 14),
+                        label: const Text('Save'),
+                        style: ElevatedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 16), textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (saved == true) {
+      await _loadData();
+    }
+  }
+
   // ── Employees Tab ──────────────────────────────────────
 
   Widget _employeesTab() {
@@ -376,7 +573,7 @@ class _DepartmentsViewState extends State<DepartmentsView>
         final q = _search.toLowerCase();
         return e.fullName.toLowerCase().contains(q) ||
             e.employeeCode.toLowerCase().contains(q) ||
-            (e.designation ?? '').toLowerCase().contains(q);
+            e.email.toLowerCase().contains(q);
       }
       return true;
     }).toList();
@@ -398,7 +595,7 @@ class _DepartmentsViewState extends State<DepartmentsView>
                 child: TextField(
                   onChanged: (v) => setState(() => _search = v),
                   decoration: InputDecoration(
-                    hintText: 'Search by name, ID, or designation...',
+                    hintText: 'Search by name, ID, or email...',
                     prefixIcon: const Icon(Icons.search, size: 18, color: AppColors.slate400),
                     contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.slate300)),
@@ -424,42 +621,75 @@ class _DepartmentsViewState extends State<DepartmentsView>
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(color: AppColors.slate200),
                   ),
+                  clipBehavior: Clip.antiAlias,
                   child: SingleChildScrollView(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: DataTable(
-                        headingRowHeight: 44,
-                        dataRowMinHeight: 48,
-                        dataRowMaxHeight: 48,
-                        columnSpacing: 24,
-                        horizontalMargin: 20,
-                        headingTextStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.slate600),
-                        dataTextStyle: const TextStyle(fontSize: 13, color: AppColors.slate700),
-                        columns: const [
-                          DataColumn(label: Text('Member ID')),
-                          DataColumn(label: Text('Name')),
-                          DataColumn(label: Text('Department')),
-                          DataColumn(label: Text('Designation')),
-                          DataColumn(label: Text('Role')),
-                          DataColumn(label: Text('Status')),
-                        ],
-                        rows: filtered.map((e) {
+                    child: Table(
+                      border: const TableBorder(horizontalInside: BorderSide(color: AppColors.slate100)),
+                      columnWidths: const {
+                        0: FlexColumnWidth(1.0),
+                        1: FlexColumnWidth(2.0),
+                        2: FlexColumnWidth(1.5),
+                        3: FlexColumnWidth(1.0),
+                        4: FlexColumnWidth(0.8),
+                      },
+                      children: [
+                        TableRow(
+                          decoration: const BoxDecoration(color: AppColors.slate50),
+                          children: [
+                            _memberHeaderCell('Member ID'),
+                            _memberHeaderCell('Full Name'),
+                            _memberHeaderCell('Department'),
+                            _memberHeaderCell('Role'),
+                            _memberHeaderCell('Status'),
+                          ],
+                        ),
+                        ...filtered.asMap().entries.map((entry) {
+                          final e = entry.value;
                           final deptName = _deptNameForEmployee(e);
-                          return DataRow(cells: [
-                            DataCell(Text(e.employeeCode, style: const TextStyle(fontFamily: 'monospace', fontWeight: FontWeight.w600, fontSize: 12, color: AppColors.slate700))),
-                            DataCell(Text(e.fullName, style: const TextStyle(fontWeight: FontWeight.w600, color: AppColors.slate900))),
-                            DataCell(Text(deptName)),
-                            DataCell(Text(e.designation ?? '—')),
-                            DataCell(_roleBadge(e.roleName)),
-                            DataCell(_statusBadge(e.status)),
-                          ]);
-                        }).toList(),
-                      ),
+                          return TableRow(
+                            decoration: BoxDecoration(color: entry.key.isEven ? Colors.white : const Color(0xFFFAFAFA)),
+                            children: [
+                              _memberCell(Text(e.employeeCode, style: const TextStyle(fontFamily: 'monospace', fontWeight: FontWeight.w600, fontSize: 12, color: AppColors.slate700))),
+                              _memberCell(Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(e.fullName, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.slate900)),
+                                  Text(e.email, style: const TextStyle(fontSize: 11, color: AppColors.slate500)),
+                                ],
+                              )),
+                              _memberCell(Text(deptName, style: const TextStyle(fontSize: 13, color: AppColors.slate700))),
+                              _memberCell(_roleBadge(e.roleName)),
+                              _memberCell(_statusBadge(e.status)),
+                            ],
+                          );
+                        }),
+                      ],
                     ),
                   ),
                 ),
         ),
       ],
+    );
+  }
+
+  Widget _memberHeaderCell(String text) {
+    return TableCell(
+      verticalAlignment: TableCellVerticalAlignment.middle,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Text(text, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.slate600)),
+      ),
+    );
+  }
+
+  Widget _memberCell(Widget child) {
+    return TableCell(
+      verticalAlignment: TableCellVerticalAlignment.middle,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        child: child,
+      ),
     );
   }
 
@@ -572,6 +802,9 @@ class _DepartmentsViewState extends State<DepartmentsView>
     final gm = _employees.where((e) => e.isGM && e.isActive).toList();
     final hods = _employees.where((e) => e.isHOD && e.isActive).toList();
 
+    final allIds = [...md, ...gm, ...hods].map((e) => e.id).toSet();
+    final allExpanded = allIds.isNotEmpty && allIds.every((id) => _expandedNodes.contains(id));
+
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
       child: Container(
@@ -598,19 +831,14 @@ class _DepartmentsViewState extends State<DepartmentsView>
                 ),
                 TextButton.icon(
                   onPressed: () => setState(() {
-                    if (_expandedNodes.length == md.length + gm.length + hods.length) {
+                    if (allExpanded) {
                       _expandedNodes.clear();
                     } else {
-                      for (final e in [...md, ...gm, ...hods]) {
-                        _expandedNodes.add(e.id);
-                      }
+                      _expandedNodes.addAll(allIds);
                     }
                   }),
-                  icon: Icon(
-                    _expandedNodes.length == md.length + gm.length + hods.length ? Icons.unfold_less : Icons.unfold_more,
-                    size: 16,
-                  ),
-                  label: Text(_expandedNodes.length == md.length + gm.length + hods.length ? 'Collapse All' : 'Expand All'),
+                  icon: Icon(allExpanded ? Icons.unfold_less : Icons.unfold_more, size: 16),
+                  label: Text(allExpanded ? 'Collapse All' : 'Expand All'),
                   style: TextButton.styleFrom(textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
                 ),
               ],
@@ -619,22 +847,18 @@ class _DepartmentsViewState extends State<DepartmentsView>
             if (md.isEmpty && gm.isEmpty && hods.isEmpty)
               _emptyState('No hierarchy data', 'People will appear here as they sign up and get activated')
             else ...[
-              // ── MD (depth 0) ──
-              ...md.map((e) {
-                return _treeNode(
-                  emp: e,
-                  depth: 0,
-                  color: AppColors.blue700,
-                  bg: AppColors.blue50,
-                  borderColor: AppColors.blue100,
-                  subtitle: 'Managing Director · ${e.employeeCode}',
-                  childCount: gm.length + hods.length,
-                  children: _expandedNodes.contains(e.id)
-                      ? _buildGmChildren(gm, hods)
-                      : null,
-                );
-              }),
-              if (md.isEmpty) ..._buildGmChildren(gm, hods),
+              ...md.map((e) => _hierarchyNode(
+                emp: e,
+                depth: 0,
+                roleLabel: 'Managing Director',
+                color: AppColors.blue700,
+                bg: AppColors.blue50,
+                childCount: gm.length + hods.length,
+                children: _expandedNodes.contains(e.id)
+                    ? _buildGmLevel(gm, hods)
+                    : null,
+              )),
+              if (md.isEmpty) ..._buildGmLevel(gm, hods),
             ],
           ],
         ),
@@ -642,30 +866,24 @@ class _DepartmentsViewState extends State<DepartmentsView>
     );
   }
 
-  List<Widget> _buildGmChildren(
-    List<EmployeeModel> gm,
-    List<EmployeeModel> hods,
-  ) {
+  List<Widget> _buildGmLevel(List<EmployeeModel> gm, List<EmployeeModel> hods) {
     return [
-      ...gm.map((e) {
-        return _treeNode(
-          emp: e,
-          depth: 1,
-          color: const Color(0xFF4338CA),
-          bg: const Color(0xFFEEF2FF),
-          borderColor: const Color(0xFFC7D2FE),
-          subtitle: 'General Manager · ${e.employeeCode}',
-          childCount: hods.length,
-          children: _expandedNodes.contains(e.id)
-              ? _buildHodChildren(hods)
-              : null,
-        );
-      }),
-      if (gm.isEmpty) ..._buildHodChildren(hods),
+      ...gm.map((e) => _hierarchyNode(
+        emp: e,
+        depth: 1,
+        roleLabel: 'General Manager',
+        color: const Color(0xFF4338CA),
+        bg: const Color(0xFFEEF2FF),
+        childCount: hods.length,
+        children: _expandedNodes.contains(e.id)
+            ? _buildHodLevel(hods)
+            : null,
+      )),
+      if (gm.isEmpty) ..._buildHodLevel(hods),
     ];
   }
 
-  List<Widget> _buildHodChildren(List<EmployeeModel> hods) {
+  List<Widget> _buildHodLevel(List<EmployeeModel> hods) {
     final hodByDept = <String, EmployeeModel>{};
     for (final h in hods) {
       if (h.departmentId != null) hodByDept[h.departmentId!] = h;
@@ -674,32 +892,29 @@ class _DepartmentsViewState extends State<DepartmentsView>
     final widgets = <Widget>[];
     for (final dept in _departments) {
       final hod = hodByDept[dept.id];
-
       if (hod != null) {
-        widgets.add(_treeNode(
+        widgets.add(_hierarchyNode(
           emp: hod,
           depth: 2,
+          roleLabel: 'HOD · ${dept.name}',
           color: AppColors.emerald700,
           bg: AppColors.emerald50,
-          borderColor: AppColors.emerald200,
-          subtitle: 'HOD · ${dept.name} · ${hod.employeeCode}',
           childCount: 0,
           children: null,
         ));
       } else {
-        widgets.add(_deptPlaceholderNode(dept));
+        widgets.add(_vacantNode(dept.name, 2));
       }
     }
 
     for (final h in hods) {
       if (h.departmentId == null || !_departments.any((d) => d.id == h.departmentId)) {
-        widgets.add(_treeNode(
+        widgets.add(_hierarchyNode(
           emp: h,
           depth: 2,
+          roleLabel: 'HOD · Unassigned',
           color: AppColors.emerald700,
           bg: AppColors.emerald50,
-          borderColor: AppColors.emerald200,
-          subtitle: 'HOD · Unassigned · ${h.employeeCode}',
           childCount: 0,
           children: null,
         ));
@@ -709,58 +924,28 @@ class _DepartmentsViewState extends State<DepartmentsView>
     return widgets;
   }
 
-  Widget _deptPlaceholderNode(DepartmentModel dept) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 64, bottom: 4),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        decoration: BoxDecoration(
-          color: AppColors.slate50,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: AppColors.slate200),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SizedBox(width: 18),
-            const SizedBox(width: 8),
-            Container(
-              width: 30, height: 30,
-              decoration: BoxDecoration(color: AppColors.slate300, borderRadius: BorderRadius.circular(6)),
-              child: const Center(child: Icon(Icons.business, size: 14, color: Colors.white)),
-            ),
-            const SizedBox(width: 12),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(dept.name, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.slate700)),
-                const Text('No HOD assigned', style: TextStyle(fontSize: 11, color: AppColors.slate400)),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _treeNode({
+  Widget _hierarchyNode({
     required EmployeeModel emp,
     required int depth,
+    required String roleLabel,
     required Color color,
     required Color bg,
-    required Color borderColor,
-    required String subtitle,
     required int childCount,
     List<Widget>? children,
   }) {
     final isExpanded = _expandedNodes.contains(emp.id);
     final hasChildren = childCount > 0;
 
-    return Padding(
-      padding: EdgeInsets.only(left: depth * 32.0, bottom: 4),
+    return Container(
+      margin: EdgeInsets.only(left: depth > 0 ? 24.0 : 0),
+      padding: EdgeInsets.only(left: depth > 0 ? 16.0 : 0),
+      decoration: depth > 0
+          ? const BoxDecoration(border: Border(left: BorderSide(color: AppColors.slate200, width: 1.5)))
+          : null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          const SizedBox(height: 6),
           InkWell(
             onTap: hasChildren
                 ? () => setState(() {
@@ -774,35 +959,45 @@ class _DepartmentsViewState extends State<DepartmentsView>
             borderRadius: BorderRadius.circular(8),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(8), border: Border.all(color: borderColor)),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: color.withAlpha(40)),
+              ),
               child: Row(
-                mainAxisSize: MainAxisSize.min,
                 children: [
                   if (hasChildren)
-                    Icon(isExpanded ? Icons.expand_less : Icons.expand_more, size: 18, color: color)
+                    Icon(isExpanded ? Icons.keyboard_arrow_down : Icons.keyboard_arrow_right, size: 20, color: color)
                   else
-                    const SizedBox(width: 18),
+                    const SizedBox(width: 20),
                   const SizedBox(width: 8),
                   Container(
-                    width: 30, height: 30,
+                    width: 32, height: 32,
                     decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(6)),
                     child: Center(child: Text(emp.initials, style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700))),
                   ),
                   const SizedBox(width: 12),
-                  Flexible(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(emp.fullName, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: color)),
+                        Row(
+                          children: [
+                            Flexible(child: Text(emp.fullName, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: color))),
+                            const SizedBox(width: 8),
+                            Text(emp.employeeCode, style: const TextStyle(fontSize: 11, fontFamily: 'monospace', color: AppColors.slate500)),
+                          ],
+                        ),
                         const SizedBox(height: 1),
-                        Text(subtitle, style: const TextStyle(fontSize: 11, color: AppColors.slate500)),
+                        Text(roleLabel, style: const TextStyle(fontSize: 11, color: AppColors.slate500)),
                       ],
                     ),
                   ),
+                  _statusBadge(emp.status),
                   if (hasChildren) ...[
                     const SizedBox(width: 12),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(color: color.withAlpha(20), borderRadius: BorderRadius.circular(10)),
                       child: Text('$childCount direct', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, fontFamily: 'monospace', color: color)),
                     ),
@@ -812,7 +1007,55 @@ class _DepartmentsViewState extends State<DepartmentsView>
             ),
           ),
           if (children != null) ...children,
+          const SizedBox(height: 2),
         ],
+      ),
+    );
+  }
+
+  Widget _vacantNode(String deptName, int depth) {
+    return Container(
+      margin: EdgeInsets.only(left: depth > 0 ? 24.0 : 0),
+      padding: EdgeInsets.only(left: depth > 0 ? 16.0 : 0),
+      decoration: depth > 0
+          ? const BoxDecoration(border: Border(left: BorderSide(color: AppColors.slate200, width: 1.5)))
+          : null,
+      child: Padding(
+        padding: const EdgeInsets.only(top: 6, bottom: 2),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: AppColors.slate50,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: AppColors.slate200),
+          ),
+          child: Row(
+            children: [
+              const SizedBox(width: 20),
+              const SizedBox(width: 8),
+              Container(
+                width: 32, height: 32,
+                decoration: BoxDecoration(color: AppColors.slate300, borderRadius: BorderRadius.circular(6)),
+                child: const Center(child: Icon(Icons.person_off_outlined, size: 16, color: Colors.white)),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(deptName, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.slate600)),
+                    const Text('No HOD assigned', style: TextStyle(fontSize: 11, color: AppColors.slate400)),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(color: const Color(0xFFFEF3C7), borderRadius: BorderRadius.circular(4)),
+                child: const Text('Vacant', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: Color(0xFFB45309))),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

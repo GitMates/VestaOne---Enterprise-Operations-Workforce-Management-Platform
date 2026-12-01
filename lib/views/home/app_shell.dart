@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 
+import '../../backend/employee_service.dart';
 import '../../backend/query_service.dart';
+import '../../backend/reminder_service.dart';
 import '../../controllers/auth_controller.dart';
 import '../../models/employee_model.dart';
 import '../../models/query_model.dart';
+import '../../models/reminder_model.dart';
 import '../../theme/app_theme.dart';
 import '../attendance/attendance_view.dart';
 import '../dashboard/dashboard_view.dart';
@@ -29,9 +32,12 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
   String _activePage = 'dashboard';
   int _dashboardKey = 0;
   final _queryService = QueryService();
+  final _reminderService = ReminderService();
   List<QueryModel> _openQueries = [];
+  List<ReminderModel> _reminders = [];
   late AnimationController _pulseCtrl;
   final _bellKey = GlobalKey();
+  final _reminderKey = GlobalKey();
 
   EmployeeModel? get _user => widget.authController.currentUser;
 
@@ -51,10 +57,30 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
   Future<void> _loadNotifications() async {
     if (_user == null) return;
     try {
-      final queries = await _queryService.getQueriesAssignedToUser(_user!.id);
+      final results = await Future.wait([
+        _queryService.getQueriesAssignedToUser(_user!.id),
+        _loadReminders(),
+      ]);
       if (mounted) {
+        final queries = results[0] as List<QueryModel>;
         setState(() => _openQueries = queries.where((q) => q.isOpen).toList());
       }
+    } catch (_) {}
+  }
+
+  Future<void> _loadReminders() async {
+    if (_user == null) return;
+    try {
+      List<ReminderModel> list;
+      if (_user!.isMD) {
+        list = await _reminderService.getRemindersForUser(_user!.id);
+      } else if (_user!.isGM) {
+        list = await _reminderService.getRemindersCreatedBy(_user!.id);
+      } else {
+        list = [];
+      }
+      list.sort((a, b) => a.sortWeight.compareTo(b.sortWeight));
+      if (mounted) setState(() => _reminders = list);
     } catch (_) {}
   }
 
@@ -209,7 +235,10 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
             color: active ? AppColors.blue50 : Colors.transparent,
             borderRadius: BorderRadius.circular(6),
             child: InkWell(
-              onTap: () => setState(() => _activePage = item.id),
+              onTap: () {
+                setState(() => _activePage = item.id);
+                _loadNotifications();
+              },
               borderRadius: BorderRadius.circular(6),
               child: Padding(
                 padding:
@@ -394,6 +423,10 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
             ),
           ],
           const Spacer(),
+          if (_user != null && (_user!.isMD || _user!.isGM)) ...[
+            _reminderBell(),
+            const SizedBox(width: 8),
+          ],
           _notificationBell(),
           const SizedBox(width: 10),
           if (_user != null)
@@ -627,6 +660,84 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
     );
   }
 
+  Widget _reminderBell() {
+    final pending = _reminders.where((r) => r.isPending).toList();
+    final count = pending.length;
+    final hasOverdue = pending.any((r) => r.isOverdue);
+
+    return InkWell(
+      key: _reminderKey,
+      onTap: () => _showReminderPanel(),
+      borderRadius: BorderRadius.circular(6),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: hasOverdue ? AppColors.red200 : count > 0 ? const Color(0xFFFDE68A) : AppColors.slate200),
+          color: hasOverdue ? AppColors.red50 : count > 0 ? const Color(0xFFFFFBEB) : Colors.transparent,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.alarm, size: 15, color: hasOverdue ? AppColors.red600 : count > 0 ? const Color(0xFFB45309) : AppColors.slate500),
+            const SizedBox(width: 6),
+            Text(
+              '$count',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                fontFamily: 'monospace',
+                color: hasOverdue ? AppColors.red600 : count > 0 ? const Color(0xFFB45309) : AppColors.slate700,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showReminderPanel() {
+    final RenderBox box = _reminderKey.currentContext!.findRenderObject() as RenderBox;
+    final offset = box.localToGlobal(Offset.zero);
+
+    showDialog(
+      context: context,
+      barrierColor: Colors.transparent,
+      builder: (ctx) => Stack(
+        children: [
+          GestureDetector(onTap: () => Navigator.pop(ctx), child: Container(color: Colors.transparent)),
+          Positioned(
+            top: offset.dy + box.size.height + 8,
+            right: MediaQuery.of(ctx).size.width - offset.dx - box.size.width,
+            child: Material(
+              elevation: 8,
+              borderRadius: BorderRadius.circular(10),
+              shadowColor: Colors.black26,
+              child: Container(
+                width: 400,
+                constraints: const BoxConstraints(maxHeight: 500),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppColors.slate200),
+                ),
+                child: _ReminderPanelContent(
+                  reminders: _reminders,
+                  user: _user!,
+                  reminderService: _reminderService,
+                  onRefresh: () {
+                    _loadReminders();
+                    Navigator.pop(ctx);
+                  },
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildPage() {
     switch (_activePage) {
       case 'dashboard':
@@ -638,7 +749,7 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
       case 'rr':
         return const RRView();
       case 'attendance':
-        return const AttendanceView();
+        return AttendanceView(currentUser: _user!);
       case 'users':
         return const UsersView();
       case 'roles':
@@ -684,4 +795,383 @@ class _NavItem {
   final IconData icon;
 
   _NavItem(this.id, this.label, this.icon);
+}
+
+class _ReminderPanelContent extends StatefulWidget {
+  final List<ReminderModel> reminders;
+  final EmployeeModel user;
+  final ReminderService reminderService;
+  final VoidCallback onRefresh;
+
+  const _ReminderPanelContent({required this.reminders, required this.user, required this.reminderService, required this.onRefresh});
+
+  @override
+  State<_ReminderPanelContent> createState() => _ReminderPanelContentState();
+}
+
+class _ReminderPanelContentState extends State<_ReminderPanelContent> {
+  bool _showCreate = false;
+  final _titleCtrl = TextEditingController();
+  final _descCtrl = TextEditingController();
+  DateTime _dueDate = DateTime.now().add(const Duration(days: 1));
+  String _priority = 'medium';
+  bool _saving = false;
+  String? _mdUserId;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.user.isGM) _findMdUser();
+  }
+
+  Future<void> _findMdUser() async {
+    try {
+      final md = await EmployeeService().getMdUser();
+      if (md != null && mounted) setState(() => _mdUserId = md.id);
+    } catch (_) {}
+  }
+
+  Future<void> _createReminder() async {
+    if (_titleCtrl.text.trim().isEmpty || _mdUserId == null) return;
+    setState(() => _saving = true);
+    try {
+      await widget.reminderService.createReminder(
+        title: _titleCtrl.text.trim(),
+        description: _descCtrl.text.trim().isEmpty ? null : _descCtrl.text.trim(),
+        dueDate: _dueDate,
+        priority: _priority,
+        createdBy: widget.user.id,
+        assignedTo: _mdUserId!,
+      );
+      widget.onRefresh();
+    } catch (e) {
+      setState(() => _saving = false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed: $e'), backgroundColor: AppColors.red600, behavior: SnackBarBehavior.floating));
+      }
+    }
+  }
+
+  Future<void> _markComplete(ReminderModel r) async {
+    try {
+      await widget.reminderService.markCompleted(r.id);
+      widget.onRefresh();
+    } catch (_) {}
+  }
+
+  Future<void> _dismiss(ReminderModel r) async {
+    try {
+      await widget.reminderService.markDismissed(r.id);
+      widget.onRefresh();
+    } catch (_) {}
+  }
+
+  String _fmtDate(DateTime d) => '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+
+  @override
+  void dispose() {
+    _titleCtrl.dispose();
+    _descCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pending = widget.reminders.where((r) => r.isPending).toList();
+    final completed = widget.reminders.where((r) => r.isCompleted).toList();
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.slate200))),
+          child: Row(
+            children: [
+              const Icon(Icons.alarm, size: 16, color: AppColors.slate700),
+              const SizedBox(width: 8),
+              const Text('Reminders', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.slate900)),
+              const Spacer(),
+              if (pending.isNotEmpty)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(color: const Color(0xFFFEF3C7), borderRadius: BorderRadius.circular(10)),
+                  child: Text('${pending.length} pending', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFFB45309))),
+                ),
+              if (widget.user.isGM) ...[
+                const SizedBox(width: 8),
+                SizedBox(
+                  height: 28,
+                  child: OutlinedButton.icon(
+                    onPressed: () => setState(() => _showCreate = !_showCreate),
+                    icon: Icon(_showCreate ? Icons.close : Icons.add, size: 14),
+                    label: Text(_showCreate ? 'Cancel' : 'New'),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      textStyle: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                      side: const BorderSide(color: AppColors.blue300),
+                      foregroundColor: AppColors.blue700,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (_showCreate && widget.user.isGM) _createForm(),
+        if (pending.isEmpty && completed.isEmpty && !_showCreate)
+          const Padding(
+            padding: EdgeInsets.all(32),
+            child: Column(
+              children: [
+                Icon(Icons.alarm_off, size: 36, color: AppColors.slate300),
+                SizedBox(height: 8),
+                Text('No reminders', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: AppColors.slate500)),
+                Text('All clear for now', style: TextStyle(fontSize: 12, color: AppColors.slate400)),
+              ],
+            ),
+          )
+        else
+          Flexible(
+            child: ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              children: [
+                ...pending.map((r) => _reminderTile(r, isPending: true)),
+                if (completed.isNotEmpty) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    color: AppColors.slate50,
+                    child: Text('Completed (${completed.length})', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.slate500)),
+                  ),
+                  ...completed.map((r) => _reminderTile(r, isPending: false)),
+                ],
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _createForm() {
+    final priorityItems = <(String, String, Color)>[
+      ('high', 'High', AppColors.red600),
+      ('medium', 'Medium', const Color(0xFFB45309)),
+      ('low', 'Low', AppColors.slate500),
+    ];
+    final currentLabel = priorityItems.firstWhere((i) => i.$1 == _priority);
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: const BoxDecoration(color: Color(0xFFF8FAFC), border: Border(bottom: BorderSide(color: AppColors.slate200))),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Assign Reminder to MD', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.slate700)),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _titleCtrl,
+            style: const TextStyle(fontSize: 13),
+            decoration: const InputDecoration(hintText: 'Reminder title', isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10)),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _descCtrl,
+            style: const TextStyle(fontSize: 13),
+            maxLines: 2,
+            decoration: const InputDecoration(hintText: 'Description (optional)', isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10)),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  onTap: () async {
+                    final picked = await showDatePicker(
+                      context: context,
+                      initialDate: _dueDate,
+                      firstDate: DateTime.now(),
+                      lastDate: DateTime.now().add(const Duration(days: 365)),
+                    );
+                    if (picked != null) setState(() => _dueDate = picked);
+                  },
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8), border: Border.all(color: AppColors.slate300)),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.calendar_today, size: 14, color: AppColors.slate500),
+                        const SizedBox(width: 8),
+                        Text(_fmtDate(_dueDate), style: const TextStyle(fontSize: 12, fontFamily: 'monospace', color: AppColors.slate700)),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              PopupMenuButton<String>(
+                onSelected: (v) => setState(() => _priority = v),
+                offset: const Offset(0, 36),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                itemBuilder: (_) => priorityItems.map((item) {
+                  final selected = item.$1 == _priority;
+                  return PopupMenuItem<String>(
+                    value: item.$1,
+                    height: 36,
+                    child: Row(
+                      children: [
+                        Container(width: 8, height: 8, decoration: BoxDecoration(color: item.$3, shape: BoxShape.circle)),
+                        const SizedBox(width: 8),
+                        Text(item.$2, style: TextStyle(fontSize: 13, fontWeight: selected ? FontWeight.w600 : FontWeight.w400, color: selected ? AppColors.blue700 : AppColors.slate700)),
+                      ],
+                    ),
+                  );
+                }).toList(),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8), border: Border.all(color: AppColors.slate300)),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(width: 8, height: 8, decoration: BoxDecoration(color: currentLabel.$3, shape: BoxShape.circle)),
+                      const SizedBox(width: 8),
+                      Text(currentLabel.$2, style: const TextStyle(fontSize: 12, color: AppColors.slate700)),
+                      const SizedBox(width: 6),
+                      const Icon(Icons.unfold_more, size: 14, color: AppColors.slate400),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            height: 36,
+            child: ElevatedButton(
+              onPressed: _saving || _mdUserId == null ? null : _createReminder,
+              style: ElevatedButton.styleFrom(textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+              child: Text(_saving ? 'Saving...' : _mdUserId == null ? 'Loading MD...' : 'Assign Reminder'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _reminderTile(ReminderModel r, {required bool isPending}) {
+    final priorityColor = switch (r.priority) {
+      'high' => AppColors.red600,
+      'medium' => const Color(0xFFB45309),
+      'low' => AppColors.slate500,
+      _ => AppColors.slate500,
+    };
+
+    final daysColor = r.isOverdue ? AppColors.red600 : r.daysRemaining <= 1 ? const Color(0xFFB45309) : AppColors.slate500;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.slate100))),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            margin: const EdgeInsets.only(top: 2),
+            padding: const EdgeInsets.all(6),
+            decoration: BoxDecoration(
+              color: isPending ? (r.isOverdue ? AppColors.red50 : const Color(0xFFFEF3C7)) : AppColors.emerald50,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Icon(
+              isPending ? (r.isOverdue ? Icons.alarm : Icons.alarm_on) : Icons.check_circle_outline,
+              size: 14,
+              color: isPending ? (r.isOverdue ? AppColors.red600 : const Color(0xFFB45309)) : AppColors.emerald700,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(width: 8, height: 8, decoration: BoxDecoration(color: priorityColor, shape: BoxShape.circle)),
+                    const SizedBox(width: 6),
+                    Text(r.priority.toUpperCase(), style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: priorityColor, letterSpacing: 0.5)),
+                    const Spacer(),
+                    if (isPending)
+                      Text(r.daysRemainingText, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: daysColor)),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  r.title,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: isPending ? AppColors.slate900 : AppColors.slate500,
+                    decoration: isPending ? null : TextDecoration.lineThrough,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (r.description != null && r.description!.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(r.description!, style: const TextStyle(fontSize: 12, color: AppColors.slate500), maxLines: 2, overflow: TextOverflow.ellipsis),
+                ],
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    Text('Due: ${_fmtDate(r.dueDate)}', style: const TextStyle(fontSize: 11, fontFamily: 'monospace', color: AppColors.slate400)),
+                    if (r.createdByName != null) ...[
+                      const SizedBox(width: 8),
+                      Text('by ${r.createdByName}', style: const TextStyle(fontSize: 11, color: AppColors.slate400)),
+                    ],
+                  ],
+                ),
+              ],
+            ),
+          ),
+          if (isPending) ...[
+            const SizedBox(width: 8),
+            Column(
+              children: [
+                if (widget.user.isMD)
+                  SizedBox(
+                    width: 28, height: 28,
+                    child: IconButton(
+                      onPressed: () => _markComplete(r),
+                      icon: const Icon(Icons.check, size: 14),
+                      style: IconButton.styleFrom(
+                        backgroundColor: AppColors.emerald50,
+                        foregroundColor: AppColors.emerald700,
+                        padding: EdgeInsets.zero,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                      ),
+                      tooltip: 'Mark done',
+                    ),
+                  ),
+                const SizedBox(height: 4),
+                SizedBox(
+                  width: 28, height: 28,
+                  child: IconButton(
+                    onPressed: () => _dismiss(r),
+                    icon: const Icon(Icons.close, size: 14),
+                    style: IconButton.styleFrom(
+                      backgroundColor: AppColors.slate50,
+                      foregroundColor: AppColors.slate500,
+                      padding: EdgeInsets.zero,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                    ),
+                    tooltip: 'Dismiss',
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }

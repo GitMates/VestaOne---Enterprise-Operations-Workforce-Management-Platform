@@ -361,6 +361,26 @@ class _TasksViewState extends State<TasksView> {
     }
   }
 
+  Future<void> _toggleChecklistItem(TaskModel task, int index) async {
+    final updated = List<String>.from(task.checklist);
+    final item = updated[index];
+    if (item.startsWith('[x] ')) {
+      updated[index] = '[ ] ${item.substring(4)}';
+    } else if (item.startsWith('[ ] ')) {
+      updated[index] = '[x] ${item.substring(4)}';
+    } else {
+      updated[index] = '[x] $item';
+    }
+    try {
+      await _taskService.updateChecklist(task.id, updated);
+      _loadData();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed: $e'), backgroundColor: AppColors.red600, behavior: SnackBarBehavior.floating));
+      }
+    }
+  }
+
   static const _amber700 = Color(0xFFB45309);
   static const _amber50 = Color(0xFFFFFBEB);
   static const _red700 = Color(0xFFB91C1C);
@@ -756,9 +776,58 @@ class _TasksViewState extends State<TasksView> {
                       _actionButton('Start Progress', Icons.play_arrow, AppColors.blue700, () => _updateStatus(task, 'in_progress')),
                     if (task.status == 'in_progress')
                       _actionButton('Mark Complete', Icons.check_circle, AppColors.emerald700, () => _updateStatus(task, 'completed')),
-                    _actionButton('Raise Query', Icons.help_outline, _amber700, () => _showRaiseQueryDialog(task)),
+                    if (task.status == 'completed')
+                      _actionButton('Reopen', Icons.replay, _amber700, () => _updateStatus(task, 'in_progress')),
+                    if (task.status != 'completed')
+                      _actionButton('Raise Query', Icons.help_outline, _amber700, () => _showRaiseQueryDialog(task)),
                   ],
                 ),
+                if (task.checklist.isNotEmpty) ...[
+                  const SizedBox(height: 20),
+                  Row(
+                    children: [
+                      const Text('Checklist', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.slate900)),
+                      const SizedBox(width: 8),
+                      Text(
+                        '${task.checklist.where((c) => c.startsWith('[x] ')).length}/${task.checklist.length}',
+                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.slate500),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  ...task.checklist.asMap().entries.map((entry) {
+                    final i = entry.key;
+                    final item = entry.value;
+                    final checked = item.startsWith('[x] ');
+                    final label = checked ? item.substring(4) : item.startsWith('[ ] ') ? item.substring(4) : item;
+                    return InkWell(
+                      onTap: () => _toggleChecklistItem(task, i),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Row(
+                          children: [
+                            Icon(
+                              checked ? Icons.check_box : Icons.check_box_outline_blank,
+                              size: 18,
+                              color: checked ? AppColors.emerald700 : AppColors.slate400,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                label,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: checked ? AppColors.slate400 : AppColors.slate900,
+                                  decoration: checked ? TextDecoration.lineThrough : null,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
+                ],
                 if (queries.isNotEmpty) ...[
                   const SizedBox(height: 20),
                   Row(
@@ -835,6 +904,28 @@ class _TasksViewState extends State<TasksView> {
           Text(query.reason, style: TextStyle(fontSize: 12, color: isOpen ? const Color(0xFF92400E) : AppColors.slate600, fontStyle: FontStyle.italic)),
           const SizedBox(height: 4),
           Text('Raised by ${query.raisedByName ?? 'Unknown'}', style: const TextStyle(fontSize: 10, color: AppColors.slate500)),
+          if (query.isResolved) ...[
+            const SizedBox(height: 4),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: AppColors.emerald50,
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(color: AppColors.emerald200),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.check_circle, size: 10, color: AppColors.emerald700),
+                  const SizedBox(width: 4),
+                  Text(
+                    'Resolved by ${query.assignedToName ?? 'Unknown'}',
+                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: AppColors.emerald700),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );

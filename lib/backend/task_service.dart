@@ -87,6 +87,21 @@ class TaskService {
     await supabase.from('tasks').update({'status': status}).eq('id', taskId);
   }
 
+  Future<void> updateChecklist(String taskId, List<String> checklist) async {
+    await supabase.from('tasks').update({'checklist': jsonEncode(checklist)}).eq('id', taskId);
+  }
+
+  Future<List<TaskModel>> getTasksAssignedTo(String userId) async {
+    final data = await supabase
+        .from('tasks')
+        .select(_selectWithJoins)
+        .eq('assigned_to', userId)
+        .order('created_at', ascending: false);
+    return (data as List)
+        .map((e) => TaskModel.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
   Future<void> deleteTask(String taskId) async {
     await supabase.from('tasks').delete().eq('id', taskId);
   }
@@ -217,7 +232,7 @@ class TaskService {
           final endOfDue = DateTime(due.year, due.month, due.day, 23, 59, 59);
           if (endOfDue.isBefore(DateTime.now())) execAgg.overdue++;
         }
-        if (row['depends_on_department'] != null) {
+        if (status != 'completed' && row['depends_on_department'] != null) {
           execAgg.depends = row['depends_on_department'] as String;
           execAgg.dependReason = row['depend_reason'] as String? ?? '';
         }
@@ -236,7 +251,7 @@ class TaskService {
         final endOfDue = DateTime(due.year, due.month, due.day, 23, 59, 59);
         if (endOfDue.isBefore(DateTime.now())) agg.overdue++;
       }
-      if (row['depends_on_department'] != null) {
+      if (status != 'completed' && row['depends_on_department'] != null) {
         agg.depends = row['depends_on_department'] as String;
         agg.dependReason = row['depend_reason'] as String? ?? '';
       }
@@ -248,6 +263,7 @@ class TaskService {
     result.add({
       'department': 'Managing Director',
       'hod': mdName,
+      'userId': mdId,
       'total': mdAgg.total,
       'completed': mdAgg.completed,
       'pending': mdAgg.pending,
@@ -261,6 +277,7 @@ class TaskService {
     result.add({
       'department': 'General Manager',
       'hod': gmName,
+      'userId': gmId,
       'total': gmAgg.total,
       'completed': gmAgg.completed,
       'pending': gmAgg.pending,
@@ -270,8 +287,10 @@ class TaskService {
       'isExecutive': true,
     });
 
-    // Department rows
-    result.addAll(deptMap.entries.map((e) {
+    // Department rows (skip MD/GM since they have dedicated executive rows above)
+    result.addAll(deptMap.entries
+        .where((e) => e.key != 'Managing Director' && e.key != 'General Manager')
+        .map((e) {
       return {
         'department': e.key,
         'hod': hodMap[e.key] ?? '—',

@@ -45,4 +45,15 @@ class EmployeeService {
   ) async {
     await supabase.from('profiles').update(updates).eq('id', id);
   }
+
+  Future<EmployeeModel?> getMdUser() async {
+    final data = await supabase
+        .from('profiles')
+        .select()
+        .eq('role_id', 'md')
+        .eq('status', 'active')
+        .maybeSingle();
+    if (data == null) return null;
+    return EmployeeModel.fromJson(data);
+  }
 }

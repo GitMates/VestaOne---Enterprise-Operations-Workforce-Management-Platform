@@ -99,7 +99,7 @@ class QueryService {
   Future<Map<String, DeptQueryInfo>> getOpenQueryStatsByDepartment() async {
     final data = await supabase
         .from('queries')
-        .select('task_id, assigned_to_department, assigned_to_user, reason, task:tasks!queries_task_id_fkey(department), assignee:profiles!queries_assigned_to_user_fkey(full_name)')
+        .select('task_id, assigned_to_department, assigned_to_user, reason, task:tasks!queries_task_id_fkey(department, status), assignee:profiles!queries_assigned_to_user_fkey(full_name)')
         .eq('status', 'open');
 
     final rows = data as List;
@@ -109,6 +109,8 @@ class QueryService {
       final task = row['task'] as Map<String, dynamic>?;
       final dept = task?['department'] as String?;
       if (dept == null) continue;
+      final taskStatus = task?['status'] as String?;
+      if (taskStatus == 'completed') continue;
 
       final depDept = row['assigned_to_department'] as String? ?? '';
       final assignee = row['assignee'] as Map<String, dynamic>?;
