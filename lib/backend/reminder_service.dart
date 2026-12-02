@@ -13,9 +13,10 @@ class ReminderService {
         .neq('status', 'dismissed')
         .order('due_date');
 
-    return (data as List)
+    final reminders = (data as List)
         .map((e) => ReminderModel.fromJson(e as Map<String, dynamic>))
         .toList();
+    return _processLifecycle(reminders);
   }
 
   Future<List<ReminderModel>> getRemindersCreatedBy(String userId) async {
@@ -25,9 +26,37 @@ class ReminderService {
         .eq('created_by', userId)
         .order('due_date');
 
-    return (data as List)
+    final reminders = (data as List)
         .map((e) => ReminderModel.fromJson(e as Map<String, dynamic>))
         .toList();
+    return _processLifecycle(reminders);
+  }
+
+  /// Automatically moves past-due pending reminders to completed and deletes
+  /// completed reminders after 1 day.
+  Future<List<ReminderModel>> _processLifecycle(List<ReminderModel> reminders) async {
+    final now = DateTime.now();
+    final result = <ReminderModel>[];
+
+    for (final r in reminders) {
+      if (r.isPending && r.daysRemaining < 0) {
+        try {
+          await markCompleted(r.id);
+        } catch (_) {}
+        final completed = r.copyWith(status: 'completed', completedAt: now);
+        if (!completed.isExpiredCompleted) {
+          result.add(completed);
+        }
+      } else if (r.isCompleted && r.isExpiredCompleted) {
+        try {
+          await deleteReminder(r.id);
+        } catch (_) {}
+      } else {
+        result.add(r);
+      }
+    }
+
+    return result;
   }
 
   Future<ReminderModel> createReminder({

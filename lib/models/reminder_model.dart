@@ -63,7 +63,36 @@ class ReminderModel {
     return due.difference(today).inDays;
   }
 
+  bool get isDueToday => isPending && daysRemaining == 0;
+  bool get isDueTomorrow => isPending && daysRemaining == 1;
   bool get isOverdue => daysRemaining < 0 && isPending;
+
+  bool get isExpiredCompleted {
+    if (!isCompleted) return false;
+    final reference = completedAt ?? updatedAt;
+    return DateTime.now().isAfter(reference.add(const Duration(days: 1)));
+  }
+
+  ReminderModel copyWith({
+    String? status,
+    DateTime? completedAt,
+  }) {
+    return ReminderModel(
+      id: id,
+      title: title,
+      description: description,
+      dueDate: dueDate,
+      priority: priority,
+      status: status ?? this.status,
+      createdBy: createdBy,
+      assignedTo: assignedTo,
+      completedAt: completedAt ?? this.completedAt,
+      createdAt: createdAt,
+      updatedAt: updatedAt,
+      createdByName: createdByName,
+      assignedToName: assignedToName,
+    );
+  }
 
   String get daysRemainingText {
     final d = daysRemaining;

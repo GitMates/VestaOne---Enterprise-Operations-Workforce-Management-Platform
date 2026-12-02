@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 class TaskModel {
   final String id;
   final String taskCode;
@@ -56,6 +58,13 @@ class TaskModel {
     List<String> parsedChecklist = [];
     if (checklistRaw is List) {
       parsedChecklist = checklistRaw.map((e) => e.toString()).toList();
+    } else if (checklistRaw is String && checklistRaw.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(checklistRaw);
+        if (decoded is List) {
+          parsedChecklist = decoded.map((e) => e.toString()).toList();
+        }
+      } catch (_) {}
     }
 
     final assignee = json['assignee'] as Map<String, dynamic>?;
@@ -98,6 +107,36 @@ class TaskModel {
   bool get isPending => status == 'pending';
   bool get isCompleted => status == 'completed';
   bool get isInProgress => status == 'in_progress';
+  bool get isChecklistComplete =>
+      checklist.isEmpty || checklist.every((c) => c.startsWith('[x] '));
+
+  TaskModel copyWith({String? status, List<String>? checklist}) {
+    return TaskModel(
+      id: id,
+      taskCode: taskCode,
+      title: title,
+      description: description,
+      department: department,
+      assignedTo: assignedTo,
+      assignedBy: assignedBy,
+      priority: priority,
+      visibility: visibility,
+      status: status ?? this.status,
+      startDate: startDate,
+      dueDate: dueDate,
+      projectReference: projectReference,
+      remarks: remarks,
+      checklist: checklist ?? this.checklist,
+      dependsOnDepartment: dependsOnDepartment,
+      dependsOnUser: dependsOnUser,
+      dependReason: dependReason,
+      createdAt: createdAt,
+      updatedAt: updatedAt,
+      assignedToName: assignedToName,
+      assignedByName: assignedByName,
+      assignedToDepartment: assignedToDepartment,
+    );
+  }
 
   String get priorityLabel {
     switch (priority) {

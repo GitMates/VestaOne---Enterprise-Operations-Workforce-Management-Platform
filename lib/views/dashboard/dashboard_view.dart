@@ -1,11 +1,21 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
 
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../../backend/department_service.dart';
+import '../../backend/employee_service.dart';
 import '../../backend/query_service.dart';
+import '../../backend/supabase_client.dart';
 import '../../backend/task_service.dart';
+import '../../models/department_model.dart';
 import '../../models/employee_model.dart';
 import '../../models/query_model.dart';
 import '../../models/task_model.dart';
 import '../../theme/app_theme.dart';
+import '../../utils/task_sync_helper.dart';
+import '../../utils/web_url_helper.dart';
 
 class DashboardView extends StatefulWidget {
   final EmployeeModel user;
@@ -28,11 +38,46 @@ class _DashboardViewState extends State<DashboardView> {
   final Map<int, List<TaskModel>> _rowTasks = {};
   final Map<int, Map<String, QueryModel>> _rowQueryMap = {};
   final Set<int> _loadingRows = {};
+  final Map<int, Set<String>> _selectedShareTasks = {};
+  RealtimeChannel? _tasksChannel;
+  TaskSyncBus? _syncBus;
+  Timer? _pollTimer;
 
   @override
   void initState() {
     super.initState();
     _loadData();
+    _syncBus = TaskSyncBus((_) => _refreshLive());
+    _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) => _refreshLive());
+    _tasksChannel = supabase
+        .channel('dashboard-tasks-sync')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'tasks',
+          callback: (_) => _refreshLive(),
+        )
+        .subscribe();
+  }
+
+  void _refreshLive() {
+    if (!mounted) return;
+    _loadData();
+    for (final rowIdx in _expandedRows.toList()) {
+      if (rowIdx < _deptStats.length) {
+        _loadRowTasks(rowIdx, _deptStats[rowIdx], silent: true);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _syncBus?.dispose();
+    if (_tasksChannel != null) {
+      supabase.removeChannel(_tasksChannel!);
+    }
+    super.dispose();
   }
 
   Future<void> _loadData() async {
@@ -261,12 +306,15 @@ class _DashboardViewState extends State<DashboardView> {
     }
   }
 
-  Future<void> _loadRowTasks(int index, Map<String, dynamic> stat) async {
-    setState(() => _loadingRows.add(index));
+  Future<void> _loadRowTasks(int index, Map<String, dynamic> stat, {bool silent = false}) async {
+    if (!silent) {
+      setState(() => _loadingRows.add(index));
+    }
     try {
       List<TaskModel> tasks;
       if (stat['isExecutive'] == true && stat['userId'] != null) {
-        tasks = await _taskService.getTasksAssignedTo(stat['userId'] as String);
+        final assigned = await _taskService.getTasksAssignedTo(stat['userId'] as String);
+        tasks = assigned.where((t) => t.department == stat['department']).toList();
       } else {
         tasks = await _taskService.getTasksByDepartment(stat['department'] as String);
       }
@@ -536,12 +584,13 @@ class _DashboardViewState extends State<DashboardView> {
       );
     }
 
-    // Group tasks by assigned person
-    final grouped = <String, List<TaskModel>>{};
-    for (final t in tasks) {
-      final name = t.assignedToName ?? 'Unassigned';
-      grouped.putIfAbsent(name, () => []).add(t);
-    }
+    final deptName = stat['department'] as String? ?? 'Department';
+    final canShare = (widget.user.isMD || widget.user.isGM) &&
+        stat['isExecutive'] != true &&
+        deptName != 'Managing Director' &&
+        deptName != 'General Manager';
+    final selectedIds = _selectedShareTasks[index] ?? <String>{};
+    final selectedTasks = tasks.where((t) => selectedIds.contains(t.id)).toList();
 
     return Container(
       decoration: const BoxDecoration(
@@ -550,18 +599,15 @@ class _DashboardViewState extends State<DashboardView> {
       ),
       padding: const EdgeInsets.fromLTRB(32, 12, 20, 16),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: grouped.entries.map((group) {
-          final personName = group.key;
-          final personTasks = group.value;
-
-          return Padding(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
             padding: const EdgeInsets.only(bottom: 10),
             child: IntrinsicHeight(
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // Person name — vertical spanning cell
+                  // Department name — vertical spanning cell
                   Container(
                     width: 120,
                     decoration: BoxDecoration(
@@ -575,16 +621,16 @@ class _DashboardViewState extends State<DashboardView> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Icon(Icons.person_outline, size: 18, color: AppColors.blue700),
+                            const Icon(Icons.groups_outlined, size: 18, color: AppColors.blue700),
                             const SizedBox(height: 6),
                             Text(
-                              personName,
+                              deptName,
                               style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.blue800),
                               textAlign: TextAlign.center,
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              '${personTasks.length} task${personTasks.length == 1 ? '' : 's'}',
+                              '${tasks.length} task${tasks.length == 1 ? '' : 's'}',
                               style: const TextStyle(fontSize: 10, color: AppColors.slate500),
                             ),
                           ],
@@ -601,14 +647,26 @@ class _DashboardViewState extends State<DashboardView> {
                         right: const BorderSide(color: AppColors.slate200),
                         horizontalInside: const BorderSide(color: AppColors.slate100),
                       ),
-                      columnWidths: const {
-                        0: FlexColumnWidth(0.3),
-                        1: FlexColumnWidth(0.7),
-                        2: FlexColumnWidth(2.2),
-                        3: FlexColumnWidth(0.7),
-                        4: FlexColumnWidth(1.0),
-                        5: FlexColumnWidth(1.2),
-                      },
+                      columnWidths: canShare
+                          ? const {
+                              0: FlexColumnWidth(0.3),
+                              1: FlexColumnWidth(0.7),
+                              2: FlexColumnWidth(2.0),
+                              3: FlexColumnWidth(0.7),
+                              4: FlexColumnWidth(1.0),
+                              5: FlexColumnWidth(1.0),
+                              6: FixedColumnWidth(92),
+                              7: FixedColumnWidth(44),
+                            }
+                          : const {
+                              0: FlexColumnWidth(0.3),
+                              1: FlexColumnWidth(0.7),
+                              2: FlexColumnWidth(2.1),
+                              3: FlexColumnWidth(0.7),
+                              4: FlexColumnWidth(1.0),
+                              5: FlexColumnWidth(1.1),
+                              6: FixedColumnWidth(44),
+                            },
                       children: [
                         TableRow(
                           decoration: const BoxDecoration(color: AppColors.slate50),
@@ -619,9 +677,37 @@ class _DashboardViewState extends State<DashboardView> {
                             _subHeaderCell('Status'),
                             _subHeaderCell('Depends'),
                             _subHeaderCell('Reason'),
+                            if (canShare)
+                              TableCell(
+                                verticalAlignment: TableCellVerticalAlignment.middle,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                  child: SizedBox(
+                                    height: 26,
+                                    child: ElevatedButton.icon(
+                                      onPressed: selectedTasks.isEmpty
+                                          ? null
+                                          : () => _showShareTaskDialog(deptName, selectedTasks),
+                                      icon: const Icon(Icons.share_outlined, size: 12),
+                                      label: Text(selectedTasks.isEmpty ? 'Share' : 'Share (${selectedTasks.length})'),
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: const Color(0xFF16A34A),
+                                        foregroundColor: Colors.white,
+                                        disabledBackgroundColor: AppColors.slate200,
+                                        disabledForegroundColor: AppColors.slate400,
+                                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                                        textStyle: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600),
+                                        elevation: 0,
+                                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            _subHeaderCell(''),
                           ],
                         ),
-                        ...personTasks.asMap().entries.map((e) {
+                        ...tasks.asMap().entries.map((e) {
                           final idx = e.key;
                           final t = e.value;
                           final sColor = t.isOverdue ? AppColors.red600 : t.status == 'completed' ? AppColors.emerald700 : t.status == 'in_progress' ? AppColors.blue700 : const Color(0xFFB45309);
@@ -676,6 +762,39 @@ class _DashboardViewState extends State<DashboardView> {
                                 style: TextStyle(fontSize: 10, color: hasDep ? const Color(0xFF92400E) : AppColors.slate400, fontStyle: hasDep ? FontStyle.italic : FontStyle.normal),
                                 maxLines: 2, overflow: TextOverflow.ellipsis,
                               )),
+                              if (canShare)
+                                _subDataCell(
+                                  Checkbox(
+                                    value: selectedIds.contains(t.id),
+                                    onChanged: (checked) {
+                                      setState(() {
+                                        final set = _selectedShareTasks.putIfAbsent(index, () => <String>{});
+                                        if (checked == true) {
+                                          set.add(t.id);
+                                        } else {
+                                          set.remove(t.id);
+                                        }
+                                      });
+                                    },
+                                    visualDensity: VisualDensity.compact,
+                                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  center: true,
+                                ),
+                              _subDataCell(
+                                IconButton(
+                                  onPressed: () => _showTaskDetailPopup(t),
+                                  icon: const Icon(Icons.visibility_outlined, size: 15, color: AppColors.blue700),
+                                  tooltip: 'View task details',
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                  style: IconButton.styleFrom(
+                                    backgroundColor: AppColors.blue50,
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                                  ),
+                                ),
+                                center: true,
+                              ),
                             ],
                           );
                         }),
@@ -685,8 +804,8 @@ class _DashboardViewState extends State<DashboardView> {
                 ],
               ),
             ),
-          );
-        }).toList(),
+          ),
+        ],
       ),
     );
   }
@@ -726,6 +845,234 @@ class _DashboardViewState extends State<DashboardView> {
         Text(name, style: const TextStyle(fontSize: 11, color: AppColors.blue600)),
       ],
     );
+  }
+
+  void _showTaskDetailPopup(TaskModel task) {
+    showDialog(
+      context: context,
+      builder: (_) => _DashboardTaskDetailDialog(
+        task: task,
+        currentUser: widget.user,
+        taskService: _taskService,
+        queryService: _queryService,
+        onUpdated: () {
+          _rowTasks.clear();
+          _rowQueryMap.clear();
+          _expandedRows.clear();
+          _loadData();
+        },
+      ),
+    );
+  }
+
+  String _toSlug(String input) {
+    final cleaned = input
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+        .replaceAll(RegExp(r'^-+|-+$'), '');
+    return cleaned.isEmpty ? 'item' : cleaned;
+  }
+
+  Future<void> _showShareTaskDialog(String deptName, List<TaskModel> selectedTasks) async {
+    final nameCtl = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+    String? generatedLink;
+    String recipientName = '';
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => Dialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          child: Container(
+            width: 480,
+            padding: const EdgeInsets.all(24),
+            child: Form(
+              key: formKey,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFDCFCE7),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Icon(Icons.share_outlined, size: 18, color: Color(0xFF16A34A)),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Share Department Tasks', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.slate900)),
+                            Text('$deptName · ${selectedTasks.length} task${selectedTasks.length == 1 ? '' : 's'} selected', style: const TextStyle(fontSize: 11, color: AppColors.slate500)),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close, size: 18, color: AppColors.slate500),
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppColors.slate50,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: AppColors.slate200),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: selectedTasks
+                          .map((t) => Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 2),
+                                child: Text(
+                                  '• ${t.taskCode} — ${t.title}',
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: AppColors.slate700),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ))
+                          .toList(),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  if (generatedLink == null) ...[
+                    const Text('Recipient Name *', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.slate700)),
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: nameCtl,
+                      autofocus: true,
+                      validator: (v) => (v == null || v.trim().isEmpty) ? 'Please enter the person name' : null,
+                      style: const TextStyle(fontSize: 13),
+                      decoration: const InputDecoration(
+                        hintText: 'Which person are you sharing this task with?',
+                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        SizedBox(
+                          height: 36,
+                          child: OutlinedButton(
+                            onPressed: () => Navigator.of(ctx).pop(),
+                            style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 16), textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                            child: const Text('Cancel'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        SizedBox(
+                          height: 36,
+                          child: ElevatedButton.icon(
+                            onPressed: () {
+                              if (!formKey.currentState!.validate()) return;
+                              recipientName = nameCtl.text.trim();
+                              final deptSlug = _toSlug(deptName);
+                              final nameSlug = _toSlug(recipientName);
+                              final idsParam = selectedTasks.map((t) => t.id).join(',');
+                              final origin = Uri.base.origin;
+                              setDialogState(() {
+                                generatedLink = '$origin/#/$deptSlug/$nameSlug?ids=$idsParam';
+                              });
+                            },
+                            icon: const Icon(Icons.link, size: 14),
+                            label: const Text('Confirm & Generate Link'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: AppColors.blue700,
+                              padding: const EdgeInsets.symmetric(horizontal: 16),
+                              textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ] else ...[
+                    Text('Share link for $recipientName:', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.slate700)),
+                    const SizedBox(height: 6),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: AppColors.blue50,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: AppColors.blue100),
+                      ),
+                      child: SelectableText(
+                        generatedLink!,
+                        style: const TextStyle(fontSize: 11, fontFamily: 'monospace', color: AppColors.blue800),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      alignment: WrapAlignment.end,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: generatedLink!));
+                            ScaffoldMessenger.of(ctx).showSnackBar(
+                              const SnackBar(
+                                content: Text('Link copied to clipboard'),
+                                backgroundColor: AppColors.blue700,
+                                behavior: SnackBarBehavior.floating,
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.copy, size: 14),
+                          label: const Text('Copy Link'),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => openExternalUrl(generatedLink!),
+                          icon: const Icon(Icons.open_in_new, size: 14),
+                          label: const Text('Open Link'),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                        ElevatedButton.icon(
+                          onPressed: () {
+                            final taskTitles = selectedTasks.map((t) => '${t.taskCode}: ${t.title}').join(', ');
+                            final msg = 'Hi $recipientName, please check your $deptName task(s) ($taskTitles): $generatedLink';
+                            final waUrl = 'https://wa.me/?text=${Uri.encodeComponent(msg)}';
+                            openExternalUrl(waUrl);
+                          },
+                          icon: const Icon(Icons.send_rounded, size: 14),
+                          label: const Text('Share to WhatsApp'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF16A34A),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                            textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    nameCtl.dispose();
   }
 }
 
@@ -1014,4 +1361,776 @@ class _CardData {
   final String cardType;
 
   _CardData(this.label, this.value, this.subtext, this.icon, this.valueColor, this.iconBg, this.cardType);
+}
+
+class _DashboardTaskDetailDialog extends StatefulWidget {
+  final TaskModel task;
+  final EmployeeModel currentUser;
+  final TaskService taskService;
+  final QueryService queryService;
+  final VoidCallback onUpdated;
+
+  const _DashboardTaskDetailDialog({
+    required this.task,
+    required this.currentUser,
+    required this.taskService,
+    required this.queryService,
+    required this.onUpdated,
+  });
+
+  @override
+  State<_DashboardTaskDetailDialog> createState() => _DashboardTaskDetailDialogState();
+}
+
+class _DashboardTaskDetailDialogState extends State<_DashboardTaskDetailDialog> {
+  static const _amber700 = Color(0xFFB45309);
+  late TaskModel _task;
+  List<QueryModel> _queries = [];
+  bool _loadingQueries = true;
+  RealtimeChannel? _taskChannel;
+  TaskSyncBus? _syncBus;
+  Timer? _pollTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _task = widget.task;
+    _refreshTask();
+    _loadQueries();
+    _syncBus = TaskSyncBus((taskId) {
+      if (taskId == _task.id) {
+        _refreshTask();
+      }
+    });
+    _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) => _refreshTask());
+    _taskChannel = supabase
+        .channel('task-detail-${widget.task.id}')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'tasks',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'id',
+            value: widget.task.id,
+          ),
+          callback: (_) => _refreshTask(),
+        )
+        .subscribe();
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _syncBus?.dispose();
+    if (_taskChannel != null) {
+      supabase.removeChannel(_taskChannel!);
+    }
+    super.dispose();
+  }
+
+  Future<void> _refreshTask() async {
+    try {
+      final latest = await widget.taskService.getTaskById(_task.id);
+      if (latest != null && mounted) {
+        setState(() => _task = latest);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _loadQueries() async {
+    try {
+      final queries = await widget.queryService.getQueriesForTask(_task.id);
+      if (mounted) {
+        setState(() {
+          _queries = queries;
+          _loadingQueries = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loadingQueries = false);
+    }
+  }
+
+  Future<void> _updateStatus(String newStatus) async {
+    try {
+      await widget.taskService.updateTaskStatus(_task.id, newStatus);
+      _syncBus?.notify(_task.id);
+      if (mounted) {
+        setState(() {
+          _task = _task.copyWith(status: newStatus);
+        });
+      }
+      widget.onUpdated();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to update status: $e'), backgroundColor: AppColors.red600, behavior: SnackBarBehavior.floating),
+        );
+      }
+    }
+  }
+
+  Future<void> _toggleChecklistItem(int index) async {
+    final updated = List<String>.from(_task.checklist);
+    final item = updated[index];
+    if (item.startsWith('[x] ')) {
+      updated[index] = '[ ] ${item.substring(4)}';
+    } else if (item.startsWith('[ ] ')) {
+      updated[index] = '[x] ${item.substring(4)}';
+    } else {
+      updated[index] = '[x] $item';
+    }
+    setState(() {
+      _task = _task.copyWith(checklist: updated);
+    });
+    try {
+      await widget.taskService.updateChecklist(_task.id, updated);
+      _syncBus?.notify(_task.id);
+      widget.onUpdated();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to update checklist: $e'), backgroundColor: AppColors.red600, behavior: SnackBarBehavior.floating),
+        );
+      }
+    }
+  }
+
+  Future<void> _showRaiseQueryDialog() async {
+    final deptService = DepartmentService();
+    final employeeService = EmployeeService();
+    List<DepartmentModel> departments = [];
+    List<EmployeeModel> employees = [];
+    try {
+      final results = await Future.wait([
+        deptService.getAllDepartments(),
+        employeeService.getAllEmployees(),
+      ]);
+      departments = results[0] as List<DepartmentModel>;
+      employees = (results[1] as List<EmployeeModel>).where((e) => e.isActive).toList();
+    } catch (_) {}
+
+    if (!mounted) return;
+    final reasonCtl = TextEditingController();
+    String? selectedDept;
+    String? selectedUserId;
+    final formKey = GlobalKey<FormState>();
+
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => Dialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          child: Container(
+            width: 480,
+            padding: const EdgeInsets.all(24),
+            child: Form(
+              key: formKey,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFEF3C7),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Icon(Icons.help_outline, size: 18, color: Color(0xFFB45309)),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Raise Query', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.slate900)),
+                            Text('On: ${_task.taskCode} — ${_task.title}', style: const TextStyle(fontSize: 11, color: AppColors.slate500), maxLines: 1, overflow: TextOverflow.ellipsis),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+                  const Text('Assign Query To (Department)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.slate700)),
+                  const SizedBox(height: 6),
+                  PopupMenuButton<String>(
+                    onSelected: (v) => setDialogState(() => selectedDept = v),
+                    offset: const Offset(0, 42),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    elevation: 4,
+                    itemBuilder: (_) {
+                      final items = <PopupMenuEntry<String>>[];
+                      for (final name in ['Managing Director', 'General Manager']) {
+                        final sel = name == selectedDept;
+                        items.add(PopupMenuItem<String>(
+                          value: name,
+                          height: 40,
+                          child: Row(
+                            children: [
+                              if (sel) const Icon(Icons.check, size: 14, color: AppColors.blue700) else const SizedBox(width: 14),
+                              const SizedBox(width: 8),
+                              Text(name, style: TextStyle(fontSize: 13, fontWeight: sel ? FontWeight.w600 : FontWeight.w400, color: sel ? AppColors.blue700 : AppColors.slate700)),
+                            ],
+                          ),
+                        ));
+                      }
+                      items.add(const PopupMenuDivider(height: 8));
+                      for (final d in departments) {
+                        final sel = d.name == selectedDept;
+                        items.add(PopupMenuItem<String>(
+                          value: d.name,
+                          height: 40,
+                          child: Row(
+                            children: [
+                              if (sel) const Icon(Icons.check, size: 14, color: AppColors.blue700) else const SizedBox(width: 14),
+                              const SizedBox(width: 8),
+                              Expanded(child: Text(d.name, style: TextStyle(fontSize: 13, fontWeight: sel ? FontWeight.w600 : FontWeight.w400, color: sel ? AppColors.blue700 : AppColors.slate700))),
+                            ],
+                          ),
+                        ));
+                      }
+                      return items;
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: AppColors.slate300),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.business_outlined, size: 15, color: AppColors.slate500),
+                          const SizedBox(width: 8),
+                          Expanded(child: Text(selectedDept ?? 'Select department / role', style: TextStyle(fontSize: 13, color: selectedDept != null ? AppColors.slate900 : AppColors.slate400))),
+                          const Icon(Icons.unfold_more, size: 16, color: AppColors.slate400),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  const Text('Assign Query To (Person — optional)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.slate700)),
+                  const SizedBox(height: 6),
+                  PopupMenuButton<String>(
+                    onSelected: (v) => setDialogState(() => selectedUserId = v == '__none__' ? null : v),
+                    offset: const Offset(0, 42),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    elevation: 4,
+                    itemBuilder: (_) {
+                      final items = <PopupMenuEntry<String>>[];
+                      items.add(PopupMenuItem<String>(
+                        value: '__none__',
+                        height: 40,
+                        child: Row(
+                          children: [
+                            if (selectedUserId == null) const Icon(Icons.check, size: 14, color: AppColors.blue700) else const SizedBox(width: 14),
+                            const SizedBox(width: 8),
+                            Text('No specific person', style: TextStyle(fontSize: 13, fontWeight: selectedUserId == null ? FontWeight.w600 : FontWeight.w400, color: selectedUserId == null ? AppColors.blue700 : AppColors.slate700)),
+                          ],
+                        ),
+                      ));
+                      items.add(const PopupMenuDivider(height: 8));
+                      for (final e in employees) {
+                        if (e.id == widget.currentUser.id) continue;
+                        final sel = e.id == selectedUserId;
+                        items.add(PopupMenuItem<String>(
+                          value: e.id,
+                          height: 40,
+                          child: Row(
+                            children: [
+                              if (sel) const Icon(Icons.check, size: 14, color: AppColors.blue700) else const SizedBox(width: 14),
+                              const SizedBox(width: 8),
+                              Expanded(child: Text('${e.fullName} (${e.roleName})', style: TextStyle(fontSize: 13, fontWeight: sel ? FontWeight.w600 : FontWeight.w400, color: sel ? AppColors.blue700 : AppColors.slate700))),
+                            ],
+                          ),
+                        ));
+                      }
+                      return items;
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: AppColors.slate300),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.person_outline, size: 15, color: AppColors.slate500),
+                          const SizedBox(width: 8),
+                          Expanded(child: Text(
+                            selectedUserId != null
+                                ? employees.where((e) => e.id == selectedUserId).firstOrNull?.fullName ?? 'Unknown'
+                                : 'No specific person',
+                            style: const TextStyle(fontSize: 13, color: AppColors.slate900),
+                          )),
+                          const Icon(Icons.unfold_more, size: 16, color: AppColors.slate400),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  const Text('Reason *', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.slate700)),
+                  const SizedBox(height: 6),
+                  TextFormField(
+                    controller: reasonCtl,
+                    maxLines: 3,
+                    validator: (v) => (v == null || v.trim().isEmpty) ? 'Please describe the reason' : null,
+                    style: const TextStyle(fontSize: 13),
+                    decoration: const InputDecoration(
+                      hintText: 'e.g. Need confirmation on billing terms from CRM team before proceeding...',
+                      contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      SizedBox(
+                        height: 36,
+                        child: OutlinedButton(
+                          onPressed: () => Navigator.of(ctx).pop(),
+                          style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 16), textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                          child: const Text('Cancel'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      SizedBox(
+                        height: 36,
+                        child: ElevatedButton.icon(
+                          onPressed: () async {
+                            if (!formKey.currentState!.validate()) return;
+                            if (selectedDept == null) {
+                              ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(content: Text('Please select a department or role'), backgroundColor: AppColors.red600, behavior: SnackBarBehavior.floating));
+                              return;
+                            }
+                            try {
+                              await widget.queryService.createQuery(
+                                taskId: _task.id,
+                                raisedBy: widget.currentUser.id,
+                                assignedToUser: selectedUserId,
+                                assignedToDepartment: selectedDept,
+                                reason: reasonCtl.text.trim(),
+                              );
+                              if (ctx.mounted) Navigator.of(ctx).pop(true);
+                            } catch (e) {
+                              if (ctx.mounted) {
+                                ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text('Failed: $e'), backgroundColor: AppColors.red600, behavior: SnackBarBehavior.floating));
+                              }
+                            }
+                          },
+                          icon: const Icon(Icons.send_outlined, size: 14),
+                          label: const Text('Raise Query'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFFB45309),
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    reasonCtl.dispose();
+
+    if (result == true) {
+      await _loadQueries();
+      widget.onUpdated();
+    }
+  }
+
+  String _statusLabel(String status) {
+    switch (status) {
+      case 'pending':
+        return 'Pending';
+      case 'in_progress':
+        return 'In Progress';
+      case 'completed':
+        return 'Completed';
+      default:
+        return status;
+    }
+  }
+
+  Color _statusColor(TaskModel task) {
+    if (task.isOverdue) return AppColors.red600;
+    switch (task.status) {
+      case 'completed':
+        return AppColors.emerald700;
+      case 'in_progress':
+        return AppColors.blue700;
+      case 'pending':
+        return _amber700;
+      default:
+        return AppColors.slate600;
+    }
+  }
+
+  String _fmtDate(DateTime d) => '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+
+  @override
+  Widget build(BuildContext context) {
+    final openQueries = _queries.where((q) => q.isOpen).toList();
+    final sColor = _statusColor(_task);
+
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.all(24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520, maxHeight: 680),
+        child: Container(
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: AppColors.slate200),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+                decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.slate200))),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(_task.taskCode, style: const TextStyle(fontSize: 14, fontFamily: 'monospace', fontWeight: FontWeight.w700, color: AppColors.slate900)),
+                    IconButton(
+                      icon: const Icon(Icons.close, size: 18),
+                      onPressed: () => Navigator.pop(context),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(),
+                      color: AppColors.slate500,
+                    ),
+                  ],
+                ),
+              ),
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(_task.title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: AppColors.slate900)),
+                      if (_task.description != null && _task.description!.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text(_task.description!, style: const TextStyle(fontSize: 13, color: AppColors.slate600, height: 1.5)),
+                      ],
+                      const SizedBox(height: 20),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: AppColors.slate50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: AppColors.slate200),
+                        ),
+                        child: Wrap(
+                          spacing: 24,
+                          runSpacing: 14,
+                          children: [
+                            _detailItem('Status', _task.isOverdue ? 'Overdue' : _statusLabel(_task.status), sColor),
+                            _detailItem('Priority', _task.priorityLabel, _task.priority == 'critical' ? AppColors.red600 : AppColors.slate900),
+                            _detailItem('Department', _task.department, AppColors.slate900),
+                            _detailItem('Created By', _task.assignedByName ?? 'Unknown', AppColors.slate900),
+                            _detailItem('Due Date', _fmtDate(_task.dueDate), _task.isOverdue ? AppColors.red600 : AppColors.slate900),
+                            if (_task.visibility == 'md_private') _detailItem('Visibility', 'MD-Private', AppColors.slate700),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      const Text('Status Actions', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.slate900)),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          if (_task.status == 'pending')
+                            _actionButton('Start Progress', Icons.play_arrow, AppColors.blue700, () => _updateStatus('in_progress')),
+                          if (_task.status == 'in_progress')
+                            _actionButton(
+                              'Mark Complete',
+                              Icons.check_circle,
+                              AppColors.emerald700,
+                              _task.isChecklistComplete ? () => _updateStatus('completed') : null,
+                            ),
+                          if (_task.status == 'completed')
+                            _actionButton('Reopen', Icons.replay, _amber700, () => _updateStatus('in_progress')),
+                          if (_task.status != 'completed')
+                            _actionButton('Raise Query', Icons.help_outline, _amber700, _showRaiseQueryDialog),
+                        ],
+                      ),
+                      if (_task.status == 'in_progress' && !_task.isChecklistComplete) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFFFBEB),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: const Color(0xFFFDE68A)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.lock_outline, size: 13, color: _amber700),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  'Complete all checklist items (${_task.checklist.where((c) => c.startsWith('[x] ')).length}/${_task.checklist.length}) to unlock Mark Complete',
+                                  style: const TextStyle(fontSize: 11, color: _amber700, fontWeight: FontWeight.w500),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      if (_task.checklist.isNotEmpty) ...[
+                        const SizedBox(height: 20),
+                        Builder(
+                          builder: (_) {
+                            final total = _task.checklist.length;
+                            final done = _task.checklist.where((c) => c.startsWith('[x] ')).length;
+                            final allDone = done == total;
+                            return Container(
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: AppColors.slate50,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: AppColors.slate200),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      const Icon(Icons.checklist_rounded, size: 16, color: AppColors.slate700),
+                                      const SizedBox(width: 6),
+                                      const Text('Checklist', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.slate900)),
+                                      const Spacer(),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: allDone ? AppColors.emerald50 : AppColors.slate200,
+                                          borderRadius: BorderRadius.circular(10),
+                                        ),
+                                        child: Text(
+                                          '$done/$total',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            fontFamily: 'monospace',
+                                            color: allDone ? AppColors.emerald700 : AppColors.slate700,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(4),
+                                    child: LinearProgressIndicator(
+                                      value: total == 0 ? 0 : done / total,
+                                      minHeight: 4,
+                                      backgroundColor: AppColors.slate200,
+                                      valueColor: AlwaysStoppedAnimation<Color>(allDone ? AppColors.emerald700 : AppColors.blue600),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  ..._task.checklist.asMap().entries.map((entry) {
+                                    final i = entry.key;
+                                    final item = entry.value;
+                                    final checked = item.startsWith('[x] ');
+                                    final label = checked ? item.substring(4) : item.startsWith('[ ] ') ? item.substring(4) : item;
+                                    return Padding(
+                                      padding: EdgeInsets.only(bottom: i == total - 1 ? 0 : 6),
+                                      child: InkWell(
+                                        onTap: () => _toggleChecklistItem(i),
+                                        borderRadius: BorderRadius.circular(6),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                          decoration: BoxDecoration(
+                                            color: checked ? AppColors.emerald50 : Colors.white,
+                                            borderRadius: BorderRadius.circular(6),
+                                            border: Border.all(color: checked ? AppColors.emerald200 : AppColors.slate200),
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              Icon(
+                                                checked ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded,
+                                                size: 18,
+                                                color: checked ? AppColors.emerald700 : AppColors.slate400,
+                                              ),
+                                              const SizedBox(width: 10),
+                                              Expanded(
+                                                child: Text(
+                                                  label,
+                                                  style: TextStyle(
+                                                    fontSize: 13,
+                                                    fontWeight: checked ? FontWeight.w400 : FontWeight.w500,
+                                                    color: checked ? AppColors.slate500 : AppColors.slate900,
+                                                    decoration: checked ? TextDecoration.lineThrough : null,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  }),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                      if (_loadingQueries) ...[
+                        const SizedBox(height: 20),
+                        const Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))),
+                      ] else if (_queries.isNotEmpty) ...[
+                        const SizedBox(height: 20),
+                        Row(
+                          children: [
+                            const Text('Queries', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.slate900)),
+                            const SizedBox(width: 8),
+                            if (openQueries.isNotEmpty)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                decoration: BoxDecoration(color: const Color(0xFFFEF3C7), borderRadius: BorderRadius.circular(10)),
+                                child: Text('${openQueries.length} open', style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: _amber700)),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        ..._queries.map((q) => _queryCard(q)),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _detailItem(String label, String value, Color valueColor) {
+    return SizedBox(
+      width: 140,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: AppColors.slate500)),
+          const SizedBox(height: 2),
+          Text(value, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: valueColor)),
+        ],
+      ),
+    );
+  }
+
+  Widget _actionButton(String label, IconData icon, Color color, VoidCallback? onPressed) {
+    final effectiveColor = onPressed != null ? color : AppColors.slate400;
+    return OutlinedButton.icon(
+      onPressed: onPressed,
+      icon: Icon(icon, size: 14, color: effectiveColor),
+      label: Text(label),
+      style: OutlinedButton.styleFrom(
+        foregroundColor: effectiveColor,
+        disabledForegroundColor: AppColors.slate400,
+        side: BorderSide(color: effectiveColor.withAlpha(80)),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        textStyle: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+      ),
+    );
+  }
+
+  Widget _queryCard(QueryModel query) {
+    final isOpen = query.isOpen;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isOpen ? const Color(0xFFFFFBEB) : AppColors.slate50,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: isOpen ? const Color(0xFFFDE68A) : AppColors.slate200),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(isOpen ? Icons.help_outline : Icons.check_circle_outline, size: 14, color: isOpen ? _amber700 : AppColors.emerald700),
+              const SizedBox(width: 6),
+              Text(query.queryCode, style: const TextStyle(fontSize: 11, fontFamily: 'monospace', fontWeight: FontWeight.w600, color: AppColors.slate700)),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                decoration: BoxDecoration(
+                  color: isOpen ? const Color(0xFFFDE68A) : AppColors.emerald50,
+                  borderRadius: BorderRadius.circular(3),
+                ),
+                child: Text(query.status.toUpperCase(), style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: isOpen ? _amber700 : AppColors.emerald700)),
+              ),
+              const Spacer(),
+              if (isOpen && (query.assignedToUser == widget.currentUser.id || widget.currentUser.isMD))
+                SizedBox(
+                  height: 24,
+                  child: TextButton(
+                    onPressed: () async {
+                      await widget.queryService.resolveQuery(query.id);
+                      await _loadQueries();
+                      widget.onUpdated();
+                    },
+                    style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8), textStyle: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600)),
+                    child: const Text('Resolve'),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          if (query.assignedToDepartment != null)
+            Text(
+              'Depends on: ${query.assignedToDepartment}${query.assignedToName != null ? ' (${query.assignedToName})' : ''}',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.blue800),
+            ),
+          const SizedBox(height: 2),
+          Text(query.reason, style: TextStyle(fontSize: 12, color: isOpen ? const Color(0xFF92400E) : AppColors.slate600, fontStyle: FontStyle.italic)),
+          const SizedBox(height: 4),
+          Text('Raised by ${query.raisedByName ?? 'Unknown'}', style: const TextStyle(fontSize: 10, color: AppColors.slate500)),
+          if (query.isResolved) ...[
+            const SizedBox(height: 4),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: AppColors.emerald50,
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(color: AppColors.emerald200),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.check_circle, size: 10, color: AppColors.emerald700),
+                  const SizedBox(width: 4),
+                  Text(
+                    'Resolved by ${query.assignedToName ?? 'Unknown'}',
+                    style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: AppColors.emerald700),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }
