@@ -422,10 +422,10 @@ class _CreateTaskDialogState extends State<CreateTaskDialog> {
   Future<void> _submit() async {
     if (!_formKey.currentState!.validate()) return;
     if (_saving) return;
-    if (_assignToId == null) {
+    if (_department == null || _department!.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Please select a department with active members before creating a task'),
+          content: Text('Please select a department before creating a task'),
           backgroundColor: Color(0xFFD97706),
         ),
       );
@@ -444,7 +444,7 @@ class _CreateTaskDialogState extends State<CreateTaskDialog> {
         title: _titleCtl.text.trim(),
         description: _descCtl.text.trim().isEmpty ? null : _descCtl.text.trim(),
         department: _department ?? '',
-        assignedTo: _assignToId ?? widget.currentUser.id,
+        assignedTo: _assignToId,
         assignedBy: widget.currentUser.id,
         priority: _priorityToDb(_priority),
         visibility: _visibilityToDb(_visibility),
@@ -509,10 +509,7 @@ class _CreateTaskDialogState extends State<CreateTaskDialog> {
                       const SizedBox(height: 16),
                       _field('Task Description', child: _textArea(_descCtl, 3)),
                       const SizedBox(height: 16),
-                      _twoCol(
-                        _field('Department', child: _departmentField()),
-                        _field('Assign To', child: _assignToField()),
-                      ),
+                      _field('Department', child: _departmentField()),
                       const SizedBox(height: 16),
                       _twoCol(
                         _field('Priority / Category', child: _selectField(

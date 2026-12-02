@@ -90,7 +90,6 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
       return [
         _NavItem('dashboard', 'Executive Dashboard', Icons.dashboard_outlined),
         _NavItem('departments', 'Departments', Icons.business_outlined),
-        _NavItem('tasks', 'All Tasks', Icons.assignment_outlined),
         _NavItem('rr', 'Roles & Responsibilities', Icons.description_outlined),
         _NavItem('attendance', 'Attendance', Icons.calendar_today_outlined),
         _NavItem('users', 'User Management', Icons.people_outlined),
@@ -663,7 +662,7 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
   Widget _reminderBell() {
     final pending = _reminders.where((r) => r.isPending).toList();
     final count = pending.length;
-    final hasOverdue = pending.any((r) => r.isOverdue);
+    final hasUrgent = pending.any((r) => r.isDueToday || r.isOverdue);
 
     return InkWell(
       key: _reminderKey,
@@ -673,13 +672,13 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: hasOverdue ? AppColors.red200 : count > 0 ? const Color(0xFFFDE68A) : AppColors.slate200),
-          color: hasOverdue ? AppColors.red50 : count > 0 ? const Color(0xFFFFFBEB) : Colors.transparent,
+          border: Border.all(color: hasUrgent ? AppColors.red200 : count > 0 ? const Color(0xFFFDE68A) : AppColors.slate200),
+          color: hasUrgent ? AppColors.red50 : count > 0 ? const Color(0xFFFFFBEB) : Colors.transparent,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.alarm, size: 15, color: hasOverdue ? AppColors.red600 : count > 0 ? const Color(0xFFB45309) : AppColors.slate500),
+            Icon(Icons.alarm, size: 15, color: hasUrgent ? AppColors.red600 : count > 0 ? const Color(0xFFB45309) : AppColors.slate500),
             const SizedBox(width: 6),
             Text(
               '$count',
@@ -687,7 +686,7 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
                 fontFamily: 'monospace',
-                color: hasOverdue ? AppColors.red600 : count > 0 ? const Color(0xFFB45309) : AppColors.slate700,
+                color: hasUrgent ? AppColors.red600 : count > 0 ? const Color(0xFFB45309) : AppColors.slate700,
               ),
             ),
           ],
@@ -809,7 +808,7 @@ class _ReminderPanelContent extends StatefulWidget {
   State<_ReminderPanelContent> createState() => _ReminderPanelContentState();
 }
 
-class _ReminderPanelContentState extends State<_ReminderPanelContent> {
+class _ReminderPanelContentState extends State<_ReminderPanelContent> with SingleTickerProviderStateMixin {
   bool _showCreate = false;
   final _titleCtrl = TextEditingController();
   final _descCtrl = TextEditingController();
@@ -817,10 +816,15 @@ class _ReminderPanelContentState extends State<_ReminderPanelContent> {
   String _priority = 'medium';
   bool _saving = false;
   String? _mdUserId;
+  late final AnimationController _blinkController;
 
   @override
   void initState() {
     super.initState();
+    _blinkController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 700),
+    )..repeat(reverse: true);
     if (widget.user.isGM) _findMdUser();
   }
 
@@ -852,24 +856,11 @@ class _ReminderPanelContentState extends State<_ReminderPanelContent> {
     }
   }
 
-  Future<void> _markComplete(ReminderModel r) async {
-    try {
-      await widget.reminderService.markCompleted(r.id);
-      widget.onRefresh();
-    } catch (_) {}
-  }
-
-  Future<void> _dismiss(ReminderModel r) async {
-    try {
-      await widget.reminderService.markDismissed(r.id);
-      widget.onRefresh();
-    } catch (_) {}
-  }
-
   String _fmtDate(DateTime d) => '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
 
   @override
   void dispose() {
+    _blinkController.dispose();
     _titleCtrl.dispose();
     _descCtrl.dispose();
     super.dispose();
@@ -1068,110 +1059,134 @@ class _ReminderPanelContentState extends State<_ReminderPanelContent> {
       _ => AppColors.slate500,
     };
 
-    final daysColor = r.isOverdue ? AppColors.red600 : r.daysRemaining <= 1 ? const Color(0xFFB45309) : AppColors.slate500;
+    final isToday = isPending && r.isDueToday;
+    final isTomorrow = isPending && r.isDueTomorrow;
+
+    final daysColor = isToday
+        ? AppColors.red800
+        : isTomorrow
+            ? const Color(0xFFB45309)
+            : AppColors.slate500;
+
+    final iconBgColor = !isPending
+        ? AppColors.emerald50
+        : isToday
+            ? const Color(0xFFFECACA)
+            : isTomorrow
+                ? const Color(0xFFFEF3C7)
+                : AppColors.blue50;
+
+    final iconColor = !isPending
+        ? AppColors.emerald700
+        : isToday
+            ? AppColors.red800
+            : isTomorrow
+                ? const Color(0xFFB45309)
+                : AppColors.blue700;
+
+    final tileContent = Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          margin: const EdgeInsets.only(top: 2),
+          padding: const EdgeInsets.all(6),
+          decoration: BoxDecoration(
+            color: iconBgColor,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Icon(
+            isPending ? (isToday ? Icons.alarm : Icons.alarm_on) : Icons.check_circle_outline,
+            size: 14,
+            color: iconColor,
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(width: 8, height: 8, decoration: BoxDecoration(color: priorityColor, shape: BoxShape.circle)),
+                  const SizedBox(width: 6),
+                  Text(r.priority.toUpperCase(), style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: priorityColor, letterSpacing: 0.5)),
+                  const Spacer(),
+                  if (isPending)
+                    Text(
+                      r.daysRemainingText,
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: isToday ? FontWeight.w700 : FontWeight.w600,
+                        color: daysColor,
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                r.title,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: isToday || isTomorrow ? FontWeight.w600 : FontWeight.w500,
+                  color: isPending ? AppColors.slate900 : AppColors.slate500,
+                  decoration: isPending ? null : TextDecoration.lineThrough,
+                ),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              if (r.description != null && r.description!.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(r.description!, style: const TextStyle(fontSize: 12, color: AppColors.slate500), maxLines: 2, overflow: TextOverflow.ellipsis),
+              ],
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  Text('Due: ${_fmtDate(r.dueDate)}', style: const TextStyle(fontSize: 11, fontFamily: 'monospace', color: AppColors.slate400)),
+                  if (r.createdByName != null) ...[
+                    const SizedBox(width: 8),
+                    Text('by ${r.createdByName}', style: const TextStyle(fontSize: 11, color: AppColors.slate400)),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    if (isToday) {
+      return AnimatedBuilder(
+        animation: _blinkController,
+        builder: (context, child) {
+          final t = _blinkController.value;
+          final bgColor = Color.lerp(const Color(0xFFFEE2E2), const Color(0xFFFECACA), t);
+          final leftBorderColor = Color.lerp(AppColors.red600, AppColors.red800, t)!;
+          return Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            decoration: BoxDecoration(
+              color: bgColor,
+              border: Border(
+                left: BorderSide(color: leftBorderColor, width: 3),
+                bottom: const BorderSide(color: Color(0xFFFCA5A5)),
+              ),
+            ),
+            child: child,
+          );
+        },
+        child: tileContent,
+      );
+    }
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.slate100))),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            margin: const EdgeInsets.only(top: 2),
-            padding: const EdgeInsets.all(6),
-            decoration: BoxDecoration(
-              color: isPending ? (r.isOverdue ? AppColors.red50 : const Color(0xFFFEF3C7)) : AppColors.emerald50,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Icon(
-              isPending ? (r.isOverdue ? Icons.alarm : Icons.alarm_on) : Icons.check_circle_outline,
-              size: 14,
-              color: isPending ? (r.isOverdue ? AppColors.red600 : const Color(0xFFB45309)) : AppColors.emerald700,
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Container(width: 8, height: 8, decoration: BoxDecoration(color: priorityColor, shape: BoxShape.circle)),
-                    const SizedBox(width: 6),
-                    Text(r.priority.toUpperCase(), style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: priorityColor, letterSpacing: 0.5)),
-                    const Spacer(),
-                    if (isPending)
-                      Text(r.daysRemainingText, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: daysColor)),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  r.title,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
-                    color: isPending ? AppColors.slate900 : AppColors.slate500,
-                    decoration: isPending ? null : TextDecoration.lineThrough,
-                  ),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                if (r.description != null && r.description!.isNotEmpty) ...[
-                  const SizedBox(height: 2),
-                  Text(r.description!, style: const TextStyle(fontSize: 12, color: AppColors.slate500), maxLines: 2, overflow: TextOverflow.ellipsis),
-                ],
-                const SizedBox(height: 4),
-                Row(
-                  children: [
-                    Text('Due: ${_fmtDate(r.dueDate)}', style: const TextStyle(fontSize: 11, fontFamily: 'monospace', color: AppColors.slate400)),
-                    if (r.createdByName != null) ...[
-                      const SizedBox(width: 8),
-                      Text('by ${r.createdByName}', style: const TextStyle(fontSize: 11, color: AppColors.slate400)),
-                    ],
-                  ],
-                ),
-              ],
-            ),
-          ),
-          if (isPending) ...[
-            const SizedBox(width: 8),
-            Column(
-              children: [
-                if (widget.user.isMD)
-                  SizedBox(
-                    width: 28, height: 28,
-                    child: IconButton(
-                      onPressed: () => _markComplete(r),
-                      icon: const Icon(Icons.check, size: 14),
-                      style: IconButton.styleFrom(
-                        backgroundColor: AppColors.emerald50,
-                        foregroundColor: AppColors.emerald700,
-                        padding: EdgeInsets.zero,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                      ),
-                      tooltip: 'Mark done',
-                    ),
-                  ),
-                const SizedBox(height: 4),
-                SizedBox(
-                  width: 28, height: 28,
-                  child: IconButton(
-                    onPressed: () => _dismiss(r),
-                    icon: const Icon(Icons.close, size: 14),
-                    style: IconButton.styleFrom(
-                      backgroundColor: AppColors.slate50,
-                      foregroundColor: AppColors.slate500,
-                      padding: EdgeInsets.zero,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                    ),
-                    tooltip: 'Dismiss',
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ],
+      decoration: BoxDecoration(
+        color: isTomorrow ? const Color(0xFFFFFBEB) : null,
+        border: Border(
+          left: isTomorrow ? const BorderSide(color: Color(0xFFD97706), width: 3) : BorderSide.none,
+          bottom: BorderSide(color: isTomorrow ? const Color(0xFFFDE68A) : AppColors.slate100),
+        ),
       ),
+      child: tileContent,
     );
   }
 }

@@ -16,7 +16,7 @@ class TaskService {
     required String title,
     String? description,
     required String department,
-    required String assignedTo,
+    String? assignedTo,
     required String assignedBy,
     required String priority,
     required String visibility,
@@ -81,6 +81,16 @@ class TaskService {
     return (data as List)
         .map((e) => TaskModel.fromJson(e as Map<String, dynamic>))
         .toList();
+  }
+
+  Future<TaskModel?> getTaskById(String taskId) async {
+    final data = await supabase
+        .from('tasks')
+        .select(_selectWithJoins)
+        .eq('id', taskId)
+        .maybeSingle();
+    if (data == null) return null;
+    return TaskModel.fromJson(data);
   }
 
   Future<void> updateTaskStatus(String taskId, String status) async {
@@ -212,11 +222,11 @@ class TaskService {
       final status = row['status'] as String;
       final dueStr = row['due_date'] as String?;
 
-      // Aggregate into MD/GM row if task is assigned to them
+      // Aggregate into MD/GM row only when the task's department is MD/GM
       _DeptAgg? execAgg;
-      if (mdId != null && assignedTo == mdId) {
+      if (dept == 'Managing Director') {
         execAgg = mdAgg;
-      } else if (gmId != null && assignedTo == gmId) {
+      } else if (dept == 'General Manager') {
         execAgg = gmAgg;
       }
 

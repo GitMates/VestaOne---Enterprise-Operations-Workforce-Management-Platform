@@ -775,7 +775,12 @@ class _TasksViewState extends State<TasksView> {
                     if (task.status == 'pending')
                       _actionButton('Start Progress', Icons.play_arrow, AppColors.blue700, () => _updateStatus(task, 'in_progress')),
                     if (task.status == 'in_progress')
-                      _actionButton('Mark Complete', Icons.check_circle, AppColors.emerald700, () => _updateStatus(task, 'completed')),
+                      _actionButton(
+                        'Mark Complete',
+                        Icons.check_circle,
+                        AppColors.emerald700,
+                        task.isChecklistComplete ? () => _updateStatus(task, 'completed') : null,
+                      ),
                     if (task.status == 'completed')
                       _actionButton('Reopen', Icons.replay, _amber700, () => _updateStatus(task, 'in_progress')),
                     if (task.status != 'completed')
@@ -965,14 +970,16 @@ class _TasksViewState extends State<TasksView> {
     );
   }
 
-  Widget _actionButton(String label, IconData icon, Color color, VoidCallback onPressed) {
+  Widget _actionButton(String label, IconData icon, Color color, VoidCallback? onPressed) {
+    final effectiveColor = onPressed != null ? color : AppColors.slate400;
     return OutlinedButton.icon(
       onPressed: onPressed,
-      icon: Icon(icon, size: 14, color: color),
+      icon: Icon(icon, size: 14, color: effectiveColor),
       label: Text(label),
       style: OutlinedButton.styleFrom(
-        foregroundColor: color,
-        side: BorderSide(color: color.withAlpha(80)),
+        foregroundColor: effectiveColor,
+        disabledForegroundColor: AppColors.slate400,
+        side: BorderSide(color: effectiveColor.withAlpha(80)),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         textStyle: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
       ),
