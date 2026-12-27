@@ -19,6 +19,7 @@ class TaskModel {
   final String? dependsOnDepartment;
   final String? dependsOnUser;
   final String? dependReason;
+  final bool isRead;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -46,6 +47,7 @@ class TaskModel {
     this.dependsOnDepartment,
     this.dependsOnUser,
     this.dependReason,
+    this.isRead = false,
     required this.createdAt,
     required this.updatedAt,
     this.assignedToName,
@@ -89,6 +91,7 @@ class TaskModel {
       dependsOnDepartment: json['depends_on_department'] as String?,
       dependsOnUser: json['depends_on_user'] as String?,
       dependReason: json['depend_reason'] as String?,
+      isRead: json['is_read'] as bool? ?? false,
       createdAt: DateTime.parse(json['created_at'] as String),
       updatedAt: DateTime.parse(json['updated_at'] as String),
       assignedToName: assignee?['full_name'] as String?,
@@ -110,7 +113,7 @@ class TaskModel {
   bool get isChecklistComplete =>
       checklist.isEmpty || checklist.every((c) => c.startsWith('[x] '));
 
-  TaskModel copyWith({String? status, List<String>? checklist}) {
+  TaskModel copyWith({String? status, List<String>? checklist, bool? isRead}) {
     return TaskModel(
       id: id,
       taskCode: taskCode,
@@ -130,6 +133,7 @@ class TaskModel {
       dependsOnDepartment: dependsOnDepartment,
       dependsOnUser: dependsOnUser,
       dependReason: dependReason,
+      isRead: isRead ?? this.isRead,
       createdAt: createdAt,
       updatedAt: updatedAt,
       assignedToName: assignedToName,
