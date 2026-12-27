@@ -103,7 +103,6 @@ class _CreateTaskDialogState extends State<CreateTaskDialog> {
 
   Future<void> _showAddDepartmentDialog() async {
     final nameCtl = TextEditingController();
-    final codeCtl = TextEditingController();
     final descCtl = TextEditingController();
     final formKey = GlobalKey<FormState>();
 
@@ -153,20 +152,6 @@ class _CreateTaskDialogState extends State<CreateTaskDialog> {
                   ),
                 ),
                 const SizedBox(height: 14),
-                const Text('Code', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.slate700)),
-                const SizedBox(height: 6),
-                TextFormField(
-                  controller: codeCtl,
-                  validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
-                  textCapitalization: TextCapitalization.characters,
-                  inputFormatters: [LengthLimitingTextInputFormatter(10)],
-                  style: const TextStyle(fontSize: 13, fontFamily: 'monospace'),
-                  decoration: const InputDecoration(
-                    hintText: 'e.g. OPS',
-                    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  ),
-                ),
-                const SizedBox(height: 14),
                 const Text('Description', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.slate700)),
                 const SizedBox(height: 6),
                 TextFormField(
@@ -201,7 +186,6 @@ class _CreateTaskDialogState extends State<CreateTaskDialog> {
                           if (!formKey.currentState!.validate()) return;
                           try {
                             final dept = await _departmentService.createDepartment(
-                              code: codeCtl.text.trim().toUpperCase(),
                               name: nameCtl.text.trim(),
                               description: descCtl.text.trim(),
                             );

@@ -1504,7 +1504,7 @@ class _DashboardTaskDetailDialogState extends State<_DashboardTaskDetailDialog> 
     List<EmployeeModel> employees = [];
     try {
       final results = await Future.wait([
-        deptService.getAllDepartments(),
+        deptService.getActiveDepartments(),
         employeeService.getAllEmployees(),
       ]);
       departments = results[0] as List<DepartmentModel>;

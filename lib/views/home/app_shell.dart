@@ -742,7 +742,7 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
       case 'dashboard':
         return DashboardView(key: ValueKey(_dashboardKey), user: _user!);
       case 'departments':
-        return const DepartmentsView();
+        return DepartmentsView(currentUser: _user!);
       case 'tasks':
         return TasksView(currentUser: _user!);
       case 'rr':
