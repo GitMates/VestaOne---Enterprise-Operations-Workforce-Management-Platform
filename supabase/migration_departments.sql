@@ -72,5 +72,5 @@ insert into public.departments (code, name, description) values
   ('TECH', 'Technical',                 'Structural engineering review, MEP specifications, quality audits, and CAD/BIM documentation.'),
   ('PROJ', 'Project Development',       'On-site execution across Coimbatore residential & commercial developments, contractor tracking, and material planning.'),
   ('CRM',  'CRM',                       'Customer bookings, milestone demand notes, handover coordination, and post-sales support.'),
-  ('MKT',  'Marketing & Channel Partner','Brand campaigns, digital lead generation, site walk-ins, and Coimbatore channel partner network.')
+  ('MKT',  'Channel Partner',            'Channel partner network, lead generation, site walk-ins, and brand campaigns.')
 on conflict (code) do nothing;
