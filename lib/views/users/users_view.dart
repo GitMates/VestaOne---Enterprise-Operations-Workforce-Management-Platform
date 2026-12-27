@@ -34,7 +34,7 @@ class _UsersViewState extends State<UsersView> {
     try {
       final results = await Future.wait([
         _employeeService.getAllEmployees(),
-        _deptService.getActiveDepartments(),
+        _deptService.getAllDepartments(),
       ]);
       setState(() {
         _users = results[0] as List<EmployeeModel>;

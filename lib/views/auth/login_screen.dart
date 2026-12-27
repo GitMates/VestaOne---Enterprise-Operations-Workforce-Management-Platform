@@ -635,12 +635,6 @@ class _LoginScreenState extends State<LoginScreen> {
                   ],
                 ),
               ),
-              const SizedBox(width: 6),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                decoration: BoxDecoration(color: AppColors.slate100, borderRadius: BorderRadius.circular(3)),
-                child: Text(dept.code, style: const TextStyle(fontSize: 10, fontFamily: 'monospace', color: AppColors.slate500)),
-              ),
             ],
           ),
         );

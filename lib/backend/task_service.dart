@@ -177,8 +177,7 @@ class TaskService {
           .eq('status', 'active'),
       supabase
           .from('departments')
-          .select('name')
-          .eq('active', true)
+          .select('name, active')
           .order('name'),
     ]);
 
@@ -207,10 +206,15 @@ class TaskService {
       }
     }
 
-    // Pre-seed all departments so they show even with 0 tasks
+    // Pre-seed all active departments so they show even with 0 tasks
     final Map<String, _DeptAgg> deptMap = {};
+    final inactiveDepts = <String>{};
     for (final d in allDepts) {
-      deptMap[d['name'] as String] = _DeptAgg();
+      if (d['active'] == false) {
+        inactiveDepts.add(d['name'] as String);
+      } else {
+        deptMap[d['name'] as String] = _DeptAgg();
+      }
     }
 
     final mdAgg = _DeptAgg();
@@ -247,6 +251,9 @@ class TaskService {
           execAgg.dependReason = row['depend_reason'] as String? ?? '';
         }
       }
+
+      // Existing tasks must not bring a deactivated department back into the matrix
+      if (inactiveDepts.contains(dept)) continue;
 
       // Always aggregate into the department row too
       final agg = deptMap.putIfAbsent(dept, () => _DeptAgg());

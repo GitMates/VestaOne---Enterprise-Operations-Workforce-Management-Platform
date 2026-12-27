@@ -49,7 +49,7 @@ class _AttendanceViewState extends State<AttendanceView> {
       final results = await Future.wait([
         _attendanceService.getTodayRecord(widget.currentUser.id),
         _attendanceService.getAttendanceForDate(_selectedDate),
-        _deptService.getActiveDepartments(),
+        _deptService.getAllDepartments(),
         _empService.getAllEmployees(),
       ]);
       setState(() {
@@ -329,7 +329,7 @@ class _AttendanceViewState extends State<AttendanceView> {
   Widget _filterRow() {
     final deptItems = <(String, String)>[
       ('all', 'All Departments'),
-      ..._departments.map((d) => (d.id, d.name)),
+      ..._departments.where((d) => d.active).map((d) => (d.id, d.name)),
     ];
     final currentLabel = deptItems.firstWhere((i) => i.$1 == _deptFilter, orElse: () => deptItems.first).$2;
 
