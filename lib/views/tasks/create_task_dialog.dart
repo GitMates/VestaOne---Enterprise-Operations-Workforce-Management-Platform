@@ -40,7 +40,7 @@ class _CreateTaskDialogState extends State<CreateTaskDialog> {
   String? _assignToId;
   String _assignToLabel = 'Self';
   String _priority = 'Medium';
-  String _visibility = 'Organization-wide';
+  bool _isPrivate = false;
   DateTime _startDate = DateTime.now();
   DateTime _dueDate = DateTime.now();
   bool _saving = false;
@@ -302,6 +302,7 @@ class _CreateTaskDialogState extends State<CreateTaskDialog> {
       if (!_priorityOptions.contains(_priority)) {
         _priority = 'Medium';
       }
+      if (!_isAssignToSelf) _isPrivate = false;
     });
   }
 
@@ -409,16 +410,6 @@ class _CreateTaskDialogState extends State<CreateTaskDialog> {
     }
   }
 
-  String _visibilityToDb(String display) {
-    switch (display) {
-      case 'Organization-wide': return 'organization';
-      case 'Department-only': return 'department';
-      case 'Assigned users only': return 'assigned';
-      case 'MD-private': return 'md_private';
-      default: return 'organization';
-    }
-  }
-
   Future<void> _submit() async {
     if (!_formKey.currentState!.validate()) return;
     if (_saving) return;
@@ -447,7 +438,7 @@ class _CreateTaskDialogState extends State<CreateTaskDialog> {
         assignedTo: _assignToId,
         assignedBy: widget.currentUser.id,
         priority: _priorityToDb(_priority),
-        visibility: _visibilityToDb(_visibility),
+        visibility: _isMD && _isAssignToSelf && _isPrivate ? 'md_private' : 'organization',
         startDate: _startDate,
         dueDate: _dueDate,
         projectReference: _projectRefCtl.text.trim().isEmpty ? null : _projectRefCtl.text.trim(),
@@ -511,26 +502,65 @@ class _CreateTaskDialogState extends State<CreateTaskDialog> {
                       const SizedBox(height: 16),
                       _field('Department', child: _departmentField()),
                       const SizedBox(height: 16),
-                      _twoCol(
-                        _field('Priority / Category', child: _selectField(
-                          value: _priority,
-                          icon: _priorityIcon(_priority),
-                          iconColor: _priorityColor(_priority),
-                          items: _priorityOptions,
-                          onChanged: (v) => setState(() => _priority = v),
-                        )),
-                        _field('Visibility', child: _selectField(
-                          value: _visibility,
-                          icon: Icons.visibility_outlined,
-                          items: [
-                            'Organization-wide',
-                            'Department-only',
-                            'Assigned users only',
-                            if (_isMD) 'MD-private',
-                          ],
-                          onChanged: (v) => setState(() => _visibility = v),
-                        )),
-                      ),
+                      _field('Priority / Category', child: _selectField(
+                        value: _priority,
+                        icon: _priorityIcon(_priority),
+                        iconColor: _priorityColor(_priority),
+                        items: _priorityOptions,
+                        onChanged: (v) => setState(() => _priority = v),
+                      )),
+                      if (_isMD && _isAssignToSelf) ...[
+                        const SizedBox(height: 12),
+                        InkWell(
+                          onTap: () => setState(() => _isPrivate = !_isPrivate),
+                          borderRadius: BorderRadius.circular(6),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: _isPrivate ? const Color(0xFFFEF2F2) : AppColors.slate50,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: _isPrivate ? AppColors.red200 : AppColors.slate300),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  _isPrivate ? Icons.lock : Icons.lock_open_outlined,
+                                  size: 15,
+                                  color: _isPrivate ? AppColors.red600 : AppColors.slate500,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Private Task',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: _isPrivate ? AppColors.red800 : AppColors.slate700,
+                                        ),
+                                      ),
+                                      Text(
+                                        'Only visible to you',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          color: _isPrivate ? AppColors.red600 : AppColors.slate400,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Icon(
+                                  _isPrivate ? Icons.check_box : Icons.check_box_outline_blank,
+                                  size: 18,
+                                  color: _isPrivate ? AppColors.red600 : AppColors.slate400,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 16),
                       _twoCol(
                         _field('Start Date', child: _datePicker(true)),

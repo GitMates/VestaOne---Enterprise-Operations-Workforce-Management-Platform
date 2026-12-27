@@ -1,11 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../../backend/employee_service.dart';
-import '../../backend/query_service.dart';
 import '../../backend/reminder_service.dart';
 import '../../controllers/auth_controller.dart';
 import '../../models/employee_model.dart';
-import '../../models/query_model.dart';
 import '../../models/reminder_model.dart';
 import '../../theme/app_theme.dart';
 import '../attendance/attendance_view.dart';
@@ -28,15 +26,11 @@ class AppShell extends StatefulWidget {
   State<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin {
+class _AppShellState extends State<AppShell> {
   String _activePage = 'dashboard';
   int _dashboardKey = 0;
-  final _queryService = QueryService();
   final _reminderService = ReminderService();
-  List<QueryModel> _openQueries = [];
   List<ReminderModel> _reminders = [];
-  late AnimationController _pulseCtrl;
-  final _bellKey = GlobalKey();
   final _reminderKey = GlobalKey();
 
   EmployeeModel? get _user => widget.authController.currentUser;
@@ -44,28 +38,7 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
   @override
   void initState() {
     super.initState();
-    _pulseCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 1000))..repeat(reverse: true);
-    _loadNotifications();
-  }
-
-  @override
-  void dispose() {
-    _pulseCtrl.dispose();
-    super.dispose();
-  }
-
-  Future<void> _loadNotifications() async {
-    if (_user == null) return;
-    try {
-      final results = await Future.wait([
-        _queryService.getQueriesAssignedToUser(_user!.id),
-        _loadReminders(),
-      ]);
-      if (mounted) {
-        final queries = results[0] as List<QueryModel>;
-        setState(() => _openQueries = queries.where((q) => q.isOpen).toList());
-      }
-    } catch (_) {}
+    _loadReminders();
   }
 
   Future<void> _loadReminders() async {
@@ -236,7 +209,7 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
             child: InkWell(
               onTap: () {
                 setState(() => _activePage = item.id);
-                _loadNotifications();
+                _loadReminders();
               },
               borderRadius: BorderRadius.circular(6),
               child: Padding(
@@ -426,7 +399,6 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
             _reminderBell(),
             const SizedBox(width: 8),
           ],
-          _notificationBell(),
           const SizedBox(width: 10),
           if (_user != null)
             SizedBox(
@@ -436,7 +408,7 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
                   final created = await CreateTaskDialog.show(context, _user!);
                   if (created == true) {
                     setState(() => _dashboardKey++);
-                    _loadNotifications();
+                    _loadReminders();
                   }
                 },
                 icon: const Icon(Icons.add, size: 16),
@@ -450,210 +422,6 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
                 ),
               ),
             ),
-        ],
-      ),
-    );
-  }
-
-  Widget _notificationBell() {
-    final count = _openQueries.length;
-    return InkWell(
-      key: _bellKey,
-      onTap: () => _showNotificationPanel(),
-      borderRadius: BorderRadius.circular(6),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: count > 0 ? AppColors.red200 : AppColors.slate200),
-          color: count > 0 ? AppColors.red50 : Colors.transparent,
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Stack(
-              clipBehavior: Clip.none,
-              children: [
-                Icon(Icons.notifications_outlined, size: 15, color: count > 0 ? AppColors.red600 : AppColors.slate500),
-                if (count > 0)
-                  Positioned(
-                    right: -3,
-                    top: -3,
-                    child: FadeTransition(
-                      opacity: _pulseCtrl.drive(Tween(begin: 0.4, end: 1.0)),
-                      child: Container(
-                        width: 8,
-                        height: 8,
-                        decoration: BoxDecoration(
-                          color: AppColors.red600,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: Colors.white, width: 1.5),
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(width: 6),
-            Text(
-              '$count',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                fontFamily: 'monospace',
-                color: count > 0 ? AppColors.red600 : AppColors.slate700,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _showNotificationPanel() {
-    final RenderBox box = _bellKey.currentContext!.findRenderObject() as RenderBox;
-    final offset = box.localToGlobal(Offset.zero);
-
-    showDialog(
-      context: context,
-      barrierColor: Colors.transparent,
-      builder: (ctx) => Stack(
-        children: [
-          GestureDetector(onTap: () => Navigator.pop(ctx), child: Container(color: Colors.transparent)),
-          Positioned(
-            top: offset.dy + box.size.height + 8,
-            right: MediaQuery.of(ctx).size.width - offset.dx - box.size.width,
-            child: Material(
-              elevation: 8,
-              borderRadius: BorderRadius.circular(10),
-              shadowColor: Colors.black26,
-              child: Container(
-                width: 380,
-                constraints: const BoxConstraints(maxHeight: 420),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AppColors.slate200),
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                      decoration: const BoxDecoration(
-                        border: Border(bottom: BorderSide(color: AppColors.slate200)),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.notifications_active, size: 16, color: AppColors.slate700),
-                          const SizedBox(width: 8),
-                          const Text('Notifications', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.slate900)),
-                          const Spacer(),
-                          if (_openQueries.isNotEmpty)
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: AppColors.red50,
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Text('${_openQueries.length} open', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.red600)),
-                            ),
-                        ],
-                      ),
-                    ),
-                    if (_openQueries.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.all(32),
-                        child: Column(
-                          children: [
-                            Icon(Icons.check_circle_outline, size: 36, color: AppColors.slate300),
-                            SizedBox(height: 8),
-                            Text('All clear', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: AppColors.slate500)),
-                            Text('No pending queries', style: TextStyle(fontSize: 12, color: AppColors.slate400)),
-                          ],
-                        ),
-                      )
-                    else
-                      Flexible(
-                        child: ListView.separated(
-                          shrinkWrap: true,
-                          padding: const EdgeInsets.symmetric(vertical: 4),
-                          itemCount: _openQueries.length,
-                          separatorBuilder: (_, __) => const Divider(height: 1),
-                          itemBuilder: (_, i) {
-                            final q = _openQueries[i];
-                            return InkWell(
-                              onTap: () {
-                                Navigator.pop(ctx);
-                                setState(() => _activePage = 'tasks');
-                              },
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                                child: Row(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Container(
-                                      margin: const EdgeInsets.only(top: 2),
-                                      padding: const EdgeInsets.all(6),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFFFEF3C7),
-                                        borderRadius: BorderRadius.circular(6),
-                                      ),
-                                      child: const Icon(Icons.help_outline, size: 14, color: Color(0xFFB45309)),
-                                    ),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Row(
-                                            children: [
-                                              Text(q.queryCode, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, fontFamily: 'monospace', color: AppColors.slate500)),
-                                              const SizedBox(width: 6),
-                                              Container(
-                                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                                                decoration: BoxDecoration(
-                                                  color: AppColors.red50,
-                                                  borderRadius: BorderRadius.circular(4),
-                                                ),
-                                                child: const Text('OPEN', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: AppColors.red600)),
-                                              ),
-                                            ],
-                                          ),
-                                          const SizedBox(height: 4),
-                                          Text(
-                                            q.taskTitle ?? 'Task',
-                                            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: AppColors.slate900),
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                          const SizedBox(height: 2),
-                                          Text(
-                                            q.reason,
-                                            style: const TextStyle(fontSize: 12, color: AppColors.slate500),
-                                            maxLines: 2,
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                          const SizedBox(height: 4),
-                                          Text(
-                                            'Raised by ${q.raisedByName ?? 'Unknown'}',
-                                            style: const TextStyle(fontSize: 11, color: AppColors.slate400),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ),
         ],
       ),
     );
