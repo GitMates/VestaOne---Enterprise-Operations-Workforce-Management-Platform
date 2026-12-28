@@ -18,6 +18,7 @@ class DepartmentsView extends StatefulWidget {
 class _DepartmentsViewState extends State<DepartmentsView>
     with SingleTickerProviderStateMixin {
   late TabController _tabCtl;
+  String _memberGroupBy = 'none';
 
   final _deptService = DepartmentService();
   final _empService = EmployeeService();
@@ -732,14 +733,59 @@ class _DepartmentsViewState extends State<DepartmentsView>
 
   // ── Employees Tab ──────────────────────────────────────
 
+  static const _memberColumnWidths = <int, TableColumnWidth>{
+    0: FlexColumnWidth(2.0),
+    1: FlexColumnWidth(1.5),
+    2: FlexColumnWidth(1.0),
+    3: FlexColumnWidth(0.8),
+  };
+
+  /// Registered members with an approved account. Sign-ups still waiting for
+  /// approval cannot log in yet and are handled in User Management.
+  List<EmployeeModel> get _registeredMembers => _employees.where((e) => !e.isPending).toList();
+
+  String _memberGroupOf(EmployeeModel e) {
+    switch (_memberGroupBy) {
+      case 'department':
+        return _deptNameForEmployee(e);
+      case 'role':
+        return e.roleName;
+      default:
+        return e.status[0].toUpperCase() + e.status.substring(1);
+    }
+  }
+
+  /// Groups in a fixed order; groups without members are left out.
+  Map<String, List<EmployeeModel>> _groupMembers(List<EmployeeModel> members) {
+    final order = switch (_memberGroupBy) {
+      'department' => ['Executive Office', ..._departments.map((d) => d.name)],
+      'role' => ['Managing Director', 'General Manager', 'HOD'],
+      _ => ['Active', 'Inactive'],
+    };
+    final groups = {for (final name in order) name: <EmployeeModel>[]};
+    for (final e in members) {
+      groups.putIfAbsent(_memberGroupOf(e), () => []).add(e);
+    }
+    groups.removeWhere((_, list) => list.isEmpty);
+    return groups;
+  }
+
   Widget _employeesTab() {
+    final members = _registeredMembers;
+
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
+          child: _memberGroupByBar(),
+        ),
         Expanded(
-          child: _employees.isEmpty
-              ? _emptyState('No members found', 'People will appear here as they sign up')
+          child: members.isEmpty
+              ? _emptyState('No members found', 'People will appear here once their account is approved')
               : Container(
-                  margin: const EdgeInsets.all(24),
+                  width: double.infinity,
+                  margin: const EdgeInsets.fromLTRB(24, 0, 24, 24),
                   decoration: BoxDecoration(
                     color: Colors.white,
                     borderRadius: BorderRadius.circular(8),
@@ -747,50 +793,98 @@ class _DepartmentsViewState extends State<DepartmentsView>
                   ),
                   clipBehavior: Clip.antiAlias,
                   child: SingleChildScrollView(
-                    child: Table(
-                      border: const TableBorder(horizontalInside: BorderSide(color: AppColors.slate100)),
-                      columnWidths: const {
-                        0: FlexColumnWidth(2.0),
-                        1: FlexColumnWidth(1.5),
-                        2: FlexColumnWidth(1.0),
-                        3: FlexColumnWidth(0.8),
-                      },
+                    child: Column(
                       children: [
-                        TableRow(
-                          decoration: const BoxDecoration(color: AppColors.slate50),
+                        Table(
+                          columnWidths: _memberColumnWidths,
                           children: [
-                            _memberHeaderCell('Full Name'),
-                            _memberHeaderCell('Department'),
-                            _memberHeaderCell('Role'),
-                            _memberHeaderCell('Status'),
+                            TableRow(
+                              decoration: const BoxDecoration(color: AppColors.slate50),
+                              children: [
+                                _memberHeaderCell('Full Name'),
+                                _memberHeaderCell('Department'),
+                                _memberHeaderCell('Role'),
+                                _memberHeaderCell('Status'),
+                              ],
+                            ),
                           ],
                         ),
-                        ..._employees.asMap().entries.map((entry) {
-                          final e = entry.value;
-                          final deptName = _deptNameForEmployee(e);
-                          return TableRow(
-                            decoration: BoxDecoration(color: entry.key.isEven ? Colors.white : const Color(0xFFFAFAFA)),
-                            children: [
-                              _memberCell(Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(e.fullName, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.slate900)),
-                                  Text(e.email, style: const TextStyle(fontSize: 11, color: AppColors.slate500)),
-                                ],
-                              )),
-                              _memberCell(Text(deptName, style: const TextStyle(fontSize: 13, color: AppColors.slate700))),
-                              _memberCell(_roleBadge(e.roleName)),
-                              _memberCell(_statusBadge(e.status)),
-                            ],
-                          );
-                        }),
+                        if (_memberGroupBy == 'none')
+                          _memberRows(members)
+                        else
+                          for (final group in _groupMembers(members).entries) ...[
+                            _memberGroupHeader(group.key, group.value.length),
+                            _memberRows(group.value),
+                          ],
                       ],
                     ),
                   ),
                 ),
         ),
       ],
+    );
+  }
+
+  Widget _memberGroupByBar() {
+    const options = [('none', 'None'), ('department', 'Department'), ('role', 'Role'), ('status', 'Status')];
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        const Text('Group by', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.slate600)),
+        for (final (value, label) in options)
+          ChoiceChip(
+            label: Text(label),
+            selected: _memberGroupBy == value,
+            onSelected: (_) => setState(() => _memberGroupBy = value),
+            showCheckmark: false,
+            backgroundColor: Colors.white,
+            selectedColor: AppColors.blue50,
+            side: BorderSide(color: _memberGroupBy == value ? AppColors.blue600 : AppColors.slate300),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+            labelStyle: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: _memberGroupBy == value ? AppColors.blue700 : AppColors.slate600,
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _memberGroupHeader(String name, int count) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      color: AppColors.slate100,
+      child: Text('$name ($count)', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.slate700)),
+    );
+  }
+
+  Widget _memberRows(List<EmployeeModel> members) {
+    return Table(
+      border: const TableBorder(horizontalInside: BorderSide(color: AppColors.slate100)),
+      columnWidths: _memberColumnWidths,
+      children: members.asMap().entries.map((entry) {
+        final e = entry.value;
+        return TableRow(
+          decoration: BoxDecoration(color: entry.key.isEven ? Colors.white : const Color(0xFFFAFAFA)),
+          children: [
+            _memberCell(Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(e.fullName, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.slate900)),
+                Text(e.email, style: const TextStyle(fontSize: 11, color: AppColors.slate500)),
+              ],
+            )),
+            _memberCell(Text(_deptNameForEmployee(e), style: const TextStyle(fontSize: 13, color: AppColors.slate700))),
+            _memberCell(_roleBadge(e.roleName)),
+            _memberCell(_statusBadge(e.status)),
+          ],
+        );
+      }).toList(),
     );
   }
 
@@ -815,10 +909,10 @@ class _DepartmentsViewState extends State<DepartmentsView>
   }
 
   String _deptNameForEmployee(EmployeeModel e) {
-    if (e.departmentId == null) return 'Executive Office';
+    if (e.departmentId == null) return e.isMD || e.isGM ? 'Executive Office' : '—';
     final match = _departments.where((d) => d.id == e.departmentId);
     if (match.isNotEmpty) return match.first.name;
-    return e.departmentId ?? '—';
+    return '—';
   }
 
   Widget _roleBadge(String role) {
@@ -881,8 +975,7 @@ class _DepartmentsViewState extends State<DepartmentsView>
     final gm = _employees.where((e) => e.isGM && e.isActive).toList();
     final hods = _employees.where((e) => e.isHOD && e.isActive).toList();
 
-    final allIds = [...md, ...gm, ...hods].map((e) => e.id).toSet();
-    final allExpanded = allIds.isNotEmpty && allIds.every((id) => _expandedNodes.contains(id));
+    final hasHodLevel = hods.isNotEmpty || _activeDepartments.isNotEmpty;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
@@ -896,32 +989,9 @@ class _DepartmentsViewState extends State<DepartmentsView>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                const Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Reporting Hierarchy Tree', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: AppColors.slate900)),
-                      SizedBox(height: 4),
-                      Text('Expand or collapse management layers across MD, GM, and HODs', style: TextStyle(fontSize: 12, color: AppColors.slate500)),
-                    ],
-                  ),
-                ),
-                TextButton.icon(
-                  onPressed: () => setState(() {
-                    if (allExpanded) {
-                      _expandedNodes.clear();
-                    } else {
-                      _expandedNodes.addAll(allIds);
-                    }
-                  }),
-                  icon: Icon(allExpanded ? Icons.unfold_less : Icons.unfold_more, size: 16),
-                  label: Text(allExpanded ? 'Collapse All' : 'Expand All'),
-                  style: TextButton.styleFrom(textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                ),
-              ],
-            ),
+            const Text('Reporting Hierarchy Tree', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: AppColors.slate900)),
+            const SizedBox(height: 4),
+            const Text('Expand or collapse management layers across MD, GM, and HODs', style: TextStyle(fontSize: 12, color: AppColors.slate500)),
             const SizedBox(height: 20),
             if (md.isEmpty && gm.isEmpty && hods.isEmpty)
               _emptyState('No hierarchy data', 'People will appear here as they sign up and get activated')
@@ -933,6 +1003,7 @@ class _DepartmentsViewState extends State<DepartmentsView>
                 color: AppColors.blue700,
                 bg: AppColors.blue50,
                 childCount: gm.length + hods.length,
+                expandable: gm.isNotEmpty || hasHodLevel,
                 children: _expandedNodes.contains(e.id)
                     ? _buildGmLevel(gm, hods)
                     : null,
@@ -954,6 +1025,8 @@ class _DepartmentsViewState extends State<DepartmentsView>
         color: const Color(0xFF4338CA),
         bg: const Color(0xFFEEF2FF),
         childCount: hods.length,
+        // Vacant departments are listed too, so this level opens without HODs
+        expandable: hods.isNotEmpty || _activeDepartments.isNotEmpty,
         children: _expandedNodes.contains(e.id)
             ? _buildHodLevel(hods)
             : null,
@@ -1011,10 +1084,10 @@ class _DepartmentsViewState extends State<DepartmentsView>
     required Color color,
     required Color bg,
     required int childCount,
+    bool expandable = false,
     List<Widget>? children,
   }) {
     final isExpanded = _expandedNodes.contains(emp.id);
-    final hasChildren = childCount > 0;
 
     return Container(
       margin: EdgeInsets.only(left: depth > 0 ? 24.0 : 0),
@@ -1027,7 +1100,7 @@ class _DepartmentsViewState extends State<DepartmentsView>
         children: [
           const SizedBox(height: 6),
           InkWell(
-            onTap: hasChildren
+            onTap: expandable
                 ? () => setState(() {
                     if (isExpanded) {
                       _expandedNodes.remove(emp.id);
@@ -1046,7 +1119,7 @@ class _DepartmentsViewState extends State<DepartmentsView>
               ),
               child: Row(
                 children: [
-                  if (hasChildren)
+                  if (expandable)
                     Icon(isExpanded ? Icons.keyboard_arrow_down : Icons.keyboard_arrow_right, size: 20, color: color)
                   else
                     const SizedBox(width: 20),
@@ -1074,7 +1147,7 @@ class _DepartmentsViewState extends State<DepartmentsView>
                     ),
                   ),
                   _statusBadge(emp.status),
-                  if (hasChildren) ...[
+                  if (childCount > 0) ...[
                     const SizedBox(width: 12),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
