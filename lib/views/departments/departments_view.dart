@@ -18,8 +18,6 @@ class DepartmentsView extends StatefulWidget {
 class _DepartmentsViewState extends State<DepartmentsView>
     with SingleTickerProviderStateMixin {
   late TabController _tabCtl;
-  String _search = '';
-  String _deptFilter = 'all';
 
   final _deptService = DepartmentService();
   final _empService = EmployeeService();
@@ -44,9 +42,6 @@ class _DepartmentsViewState extends State<DepartmentsView>
       setState(() {
         _departments = results[0] as List<DepartmentModel>;
         _employees = results[1] as List<EmployeeModel>;
-        if (_deptFilter != 'all' && _deptFilter != 'exec' && !_activeDepartments.any((d) => d.id == _deptFilter)) {
-          _deptFilter = 'all';
-        }
         _loading = false;
       });
     } catch (_) {
@@ -738,55 +733,13 @@ class _DepartmentsViewState extends State<DepartmentsView>
   // ── Employees Tab ──────────────────────────────────────
 
   Widget _employeesTab() {
-    final filtered = _employees.where((e) {
-      if (_deptFilter != 'all' && (e.departmentId ?? 'exec') != _deptFilter) return false;
-      if (_search.isNotEmpty) {
-        final q = _search.toLowerCase();
-        return e.fullName.toLowerCase().contains(q) ||
-            e.employeeCode.toLowerCase().contains(q) ||
-            e.email.toLowerCase().contains(q);
-      }
-      return true;
-    }).toList();
-
-    final deptFilterItems = <_FilterItem>[
-      const _FilterItem('all', 'All Departments'),
-      const _FilterItem('exec', 'Executive Office'),
-      ..._activeDepartments.map((d) => _FilterItem(d.id, d.name)),
-    ];
-
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
-          child: Row(
-            children: [
-              Expanded(
-                flex: 3,
-                child: TextField(
-                  onChanged: (v) => setState(() => _search = v),
-                  decoration: InputDecoration(
-                    hintText: 'Search by name, ID, or email...',
-                    prefixIcon: const Icon(Icons.search, size: 18, color: AppColors.slate400),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.slate300)),
-                    enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppColors.slate300)),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                flex: 2,
-                child: _deptFilterPopup(deptFilterItems),
-              ),
-            ],
-          ),
-        ),
         Expanded(
-          child: filtered.isEmpty
-              ? _emptyState('No members found', _search.isNotEmpty ? 'Try a different search term' : 'No members in this department')
+          child: _employees.isEmpty
+              ? _emptyState('No members found', 'People will appear here as they sign up')
               : Container(
-                  margin: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+                  margin: const EdgeInsets.all(24),
                   decoration: BoxDecoration(
                     color: Colors.white,
                     borderRadius: BorderRadius.circular(8),
@@ -797,30 +750,27 @@ class _DepartmentsViewState extends State<DepartmentsView>
                     child: Table(
                       border: const TableBorder(horizontalInside: BorderSide(color: AppColors.slate100)),
                       columnWidths: const {
-                        0: FlexColumnWidth(1.0),
-                        1: FlexColumnWidth(2.0),
-                        2: FlexColumnWidth(1.5),
-                        3: FlexColumnWidth(1.0),
-                        4: FlexColumnWidth(0.8),
+                        0: FlexColumnWidth(2.0),
+                        1: FlexColumnWidth(1.5),
+                        2: FlexColumnWidth(1.0),
+                        3: FlexColumnWidth(0.8),
                       },
                       children: [
                         TableRow(
                           decoration: const BoxDecoration(color: AppColors.slate50),
                           children: [
-                            _memberHeaderCell('Member ID'),
                             _memberHeaderCell('Full Name'),
                             _memberHeaderCell('Department'),
                             _memberHeaderCell('Role'),
                             _memberHeaderCell('Status'),
                           ],
                         ),
-                        ...filtered.asMap().entries.map((entry) {
+                        ..._employees.asMap().entries.map((entry) {
                           final e = entry.value;
                           final deptName = _deptNameForEmployee(e);
                           return TableRow(
                             decoration: BoxDecoration(color: entry.key.isEven ? Colors.white : const Color(0xFFFAFAFA)),
                             children: [
-                              _memberCell(Text(e.employeeCode, style: const TextStyle(fontFamily: 'monospace', fontWeight: FontWeight.w600, fontSize: 12, color: AppColors.slate700))),
                               _memberCell(Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 mainAxisSize: MainAxisSize.min,
@@ -869,48 +819,6 @@ class _DepartmentsViewState extends State<DepartmentsView>
     final match = _departments.where((d) => d.id == e.departmentId);
     if (match.isNotEmpty) return match.first.name;
     return e.departmentId ?? '—';
-  }
-
-  Widget _deptFilterPopup(List<_FilterItem> items) {
-    final currentLabel = items.firstWhere((i) => i.id == _deptFilter, orElse: () => items.first).label;
-    return PopupMenuButton<String>(
-      onSelected: (v) => setState(() => _deptFilter = v),
-      offset: const Offset(0, 42),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-      elevation: 4,
-      itemBuilder: (_) => items.map((item) {
-        final selected = item.id == _deptFilter;
-        return PopupMenuItem<String>(
-          value: item.id,
-          height: 40,
-          child: Row(
-            children: [
-              if (selected) const Icon(Icons.check, size: 14, color: AppColors.blue700) else const SizedBox(width: 14),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(item.label, style: TextStyle(fontSize: 13, fontWeight: selected ? FontWeight.w600 : FontWeight.w400, color: selected ? AppColors.blue700 : AppColors.slate700)),
-              ),
-            ],
-          ),
-        );
-      }).toList(),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: AppColors.slate300),
-        ),
-        child: Row(
-          children: [
-            const Icon(Icons.business_outlined, size: 15, color: AppColors.slate500),
-            const SizedBox(width: 8),
-            Expanded(child: Text(currentLabel, style: const TextStyle(fontSize: 13, color: AppColors.slate900), overflow: TextOverflow.ellipsis)),
-            const Icon(Icons.unfold_more, size: 16, color: AppColors.slate400),
-          ],
-        ),
-      ),
-    );
   }
 
   Widget _roleBadge(String role) {
@@ -1249,10 +1157,4 @@ class _DepartmentsViewState extends State<DepartmentsView>
       ),
     );
   }
-}
-
-class _FilterItem {
-  final String id;
-  final String label;
-  const _FilterItem(this.id, this.label);
 }
