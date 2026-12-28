@@ -8,6 +8,7 @@ import '../../backend/department_service.dart';
 import '../../backend/employee_service.dart';
 import '../../backend/query_service.dart';
 import '../../backend/supabase_client.dart';
+import '../../backend/task_read_service.dart';
 import '../../backend/task_service.dart';
 import '../../models/department_model.dart';
 import '../../models/employee_model.dart';
@@ -26,9 +27,10 @@ class DashboardView extends StatefulWidget {
   State<DashboardView> createState() => _DashboardViewState();
 }
 
-class _DashboardViewState extends State<DashboardView> {
+class _DashboardViewState extends State<DashboardView> with SingleTickerProviderStateMixin {
   final _taskService = TaskService();
   final _queryService = QueryService();
+  final _taskReadService = TaskReadService();
 
   Map<String, int> _counts = {};
   List<Map<String, dynamic>> _deptStats = [];
@@ -43,9 +45,17 @@ class _DashboardViewState extends State<DashboardView> {
   TaskSyncBus? _syncBus;
   Timer? _pollTimer;
 
+  Map<String, int> _unreadByDept = {};
+  late AnimationController _blinkCtrl;
+
   @override
   void initState() {
     super.initState();
+    _blinkCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 800),
+    )..repeat(reverse: true);
+    _loadReadIds();
     _loadData();
     _syncBus = TaskSyncBus((_) => _refreshLive());
     _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) => _refreshLive());
@@ -60,8 +70,31 @@ class _DashboardViewState extends State<DashboardView> {
         .subscribe();
   }
 
+  Future<void> _loadReadIds() async {
+    try {
+      final counts = await _taskReadService.getUnreadCountsByDepartment();
+      if (mounted) setState(() => _unreadByDept = counts);
+    } catch (_) {}
+  }
+
+  Future<void> _markTaskRead(TaskModel task) async {
+    if (task.isRead) return;
+    if (task.assignedTo != widget.user.id) return;
+    setState(() {
+      final dept = task.department;
+      if ((_unreadByDept[dept] ?? 0) > 0) {
+        _unreadByDept[dept] = _unreadByDept[dept]! - 1;
+      }
+    });
+    try {
+      await _taskReadService.markTaskRead(task.id);
+    } catch (_) {}
+    _refreshLive();
+  }
+
   void _refreshLive() {
     if (!mounted) return;
+    _loadReadIds();
     _loadData();
     for (final rowIdx in _expandedRows.toList()) {
       if (rowIdx < _deptStats.length) {
@@ -72,6 +105,7 @@ class _DashboardViewState extends State<DashboardView> {
 
   @override
   void dispose() {
+    _blinkCtrl.dispose();
     _pollTimer?.cancel();
     _syncBus?.dispose();
     if (_tasksChannel != null) {
@@ -437,6 +471,8 @@ class _DashboardViewState extends State<DashboardView> {
                   final depends = r['depends'] as String;
                   final reason = r['depend_reason'] as String;
                   final hasDep = depends != '—';
+                  final deptName = r['department'] as String;
+                  final unreadCount = _unreadByDept[deptName] ?? 0;
 
                   return Column(
                     children: [
@@ -475,7 +511,7 @@ class _DashboardViewState extends State<DashboardView> {
                                       ],
                                       Flexible(
                                         child: Text(
-                                          r['department'] as String,
+                                          deptName,
                                           style: TextStyle(
                                             fontSize: 13,
                                             fontWeight: isExec ? FontWeight.w700 : FontWeight.w600,
@@ -483,6 +519,23 @@ class _DashboardViewState extends State<DashboardView> {
                                           ),
                                         ),
                                       ),
+                                      if (unreadCount > 0) ...[
+                                        const SizedBox(width: 8),
+                                        AnimatedBuilder(
+                                          animation: _blinkCtrl,
+                                          builder: (context, _) => Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: Color.lerp(AppColors.red600, const Color(0xFFDC2626), _blinkCtrl.value),
+                                              borderRadius: BorderRadius.circular(10),
+                                            ),
+                                            child: Text(
+                                              '$unreadCount NEW',
+                                              style: const TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: Colors.white),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
                                     ],
                                   ),
                                 ),
@@ -640,7 +693,9 @@ class _DashboardViewState extends State<DashboardView> {
                   ),
                   // Task table
                   Expanded(
-                    child: Table(
+                    child: AnimatedBuilder(
+                      animation: _blinkCtrl,
+                      builder: (context, _) => Table(
                       border: TableBorder(
                         top: const BorderSide(color: AppColors.slate200),
                         bottom: const BorderSide(color: AppColors.slate200),
@@ -710,6 +765,7 @@ class _DashboardViewState extends State<DashboardView> {
                         ...tasks.asMap().entries.map((e) {
                           final idx = e.key;
                           final t = e.value;
+                          final unread = !t.isRead;
                           final sColor = t.isOverdue ? AppColors.red600 : t.status == 'completed' ? AppColors.emerald700 : t.status == 'in_progress' ? AppColors.blue700 : const Color(0xFFB45309);
                           final qMap = _rowQueryMap[index] ?? {};
                           final query = qMap[t.id];
@@ -723,8 +779,13 @@ class _DashboardViewState extends State<DashboardView> {
                                   : (depName ?? ''))
                               : '—';
 
+                          final normalBg = idx.isEven ? Colors.white : const Color(0xFFFAFAFA);
+                          final rowBgColor = unread
+                              ? Color.lerp(const Color(0xFFFEE2E2), const Color(0xFFFCA5A5), _blinkCtrl.value)!
+                              : normalBg;
+
                           return TableRow(
-                            decoration: BoxDecoration(color: idx.isEven ? Colors.white : const Color(0xFFFAFAFA)),
+                            decoration: BoxDecoration(color: rowBgColor),
                             children: [
                               _subDataCell(Text('${idx + 1}', style: const TextStyle(fontSize: 11, color: AppColors.slate600)), center: true),
                               _subDataCell(Text(
@@ -735,7 +796,22 @@ class _DashboardViewState extends State<DashboardView> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Text(t.title, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.slate900), maxLines: 2, overflow: TextOverflow.ellipsis),
+                                  Row(
+                                    children: [
+                                      if (unread) ...[
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                          margin: const EdgeInsets.only(right: 6),
+                                          decoration: BoxDecoration(
+                                            color: AppColors.red600,
+                                            borderRadius: BorderRadius.circular(3),
+                                          ),
+                                          child: const Text('NEW', style: TextStyle(fontSize: 8, fontWeight: FontWeight.w700, color: Colors.white)),
+                                        ),
+                                      ],
+                                      Flexible(child: Text(t.title, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.slate900), maxLines: 2, overflow: TextOverflow.ellipsis)),
+                                    ],
+                                  ),
                                   if (t.description != null && t.description!.isNotEmpty)
                                     Text(t.description!, style: const TextStyle(fontSize: 10, color: AppColors.slate500), maxLines: 1, overflow: TextOverflow.ellipsis),
                                 ],
@@ -783,7 +859,10 @@ class _DashboardViewState extends State<DashboardView> {
                                 ),
                               _subDataCell(
                                 IconButton(
-                                  onPressed: () => _showTaskDetailPopup(t),
+                                  onPressed: () {
+                                    _markTaskRead(t);
+                                    _showTaskDetailPopup(t);
+                                  },
                                   icon: const Icon(Icons.visibility_outlined, size: 15, color: AppColors.blue700),
                                   tooltip: 'View task details',
                                   padding: EdgeInsets.zero,
@@ -799,7 +878,7 @@ class _DashboardViewState extends State<DashboardView> {
                           );
                         }),
                       ],
-                    ),
+                    )),
                   ),
                 ],
               ),

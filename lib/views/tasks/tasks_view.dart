@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../backend/department_service.dart';
 import '../../backend/employee_service.dart';
 import '../../backend/query_service.dart';
+import '../../backend/task_read_service.dart';
 import '../../backend/task_service.dart';
 import '../../models/department_model.dart';
 import '../../models/employee_model.dart';
@@ -19,7 +20,7 @@ class TasksView extends StatefulWidget {
   State<TasksView> createState() => _TasksViewState();
 }
 
-class _TasksViewState extends State<TasksView> {
+class _TasksViewState extends State<TasksView> with SingleTickerProviderStateMixin {
   String _scope = 'all';
   String _search = '';
   String _deptFilter = 'all';
@@ -32,6 +33,7 @@ class _TasksViewState extends State<TasksView> {
   final _deptService = DepartmentService();
   final _employeeService = EmployeeService();
   final _queryService = QueryService();
+  final _taskReadService = TaskReadService();
 
   List<TaskModel> _tasks = [];
   List<DepartmentModel> _departments = [];
@@ -40,11 +42,32 @@ class _TasksViewState extends State<TasksView> {
   Set<String> _queryTaskIds = {};
   bool _loading = true;
 
+  late AnimationController _blinkCtrl;
+
   bool get _isMD => widget.currentUser.isMD;
 
   @override
   void initState() {
     super.initState();
+    _blinkCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 800),
+    )..repeat(reverse: true);
+    _loadData();
+  }
+
+  @override
+  void dispose() {
+    _blinkCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _markTaskRead(TaskModel task) async {
+    if (task.isRead) return;
+    if (task.assignedTo != widget.currentUser.id) return;
+    try {
+      await _taskReadService.markTaskRead(task.id);
+    } catch (_) {}
     _loadData();
   }
 
@@ -60,8 +83,9 @@ class _TasksViewState extends State<TasksView> {
         _queryService.getQueriesAssignedToUser(widget.currentUser.id),
       ]);
       final assignedQueries = (results[3] as List<QueryModel>).where((q) => q.isOpen).toList();
+      final tasks = results[0] as List<TaskModel>;
       setState(() {
-        _tasks = results[0] as List<TaskModel>;
+        _tasks = tasks;
         _departments = results[1] as List<DepartmentModel>;
         _employees = (results[2] as List<EmployeeModel>).where((e) => e.isActive).toList();
         _queryTaskIds = assignedQueries.map((q) => q.taskId).toSet();
@@ -84,6 +108,7 @@ class _TasksViewState extends State<TasksView> {
 
   List<TaskModel> get _filtered {
     return _tasks.where((t) {
+      if (widget.currentUser.isGM && t.visibility == 'md_private') return false;
       if (_overdueOnly && !t.isOverdue) return false;
       if (_deptFilter != 'all' && t.department != _deptFilter) return false;
       if (_statusFilter != 'all') {
@@ -623,93 +648,134 @@ class _TasksViewState extends State<TasksView> {
 
   Widget _taskCard(TaskModel task, int index, bool isSelected) {
     final statusInfo = _statusStyle(task);
+    final isUnread = !task.isRead;
+
+    if (isUnread && !isSelected) {
+      return AnimatedBuilder(
+        animation: _blinkCtrl,
+        builder: (context, child) {
+          final t = _blinkCtrl.value;
+          return InkWell(
+            onTap: () {
+              _markTaskRead(task);
+              setState(() => _selectedIndex = index);
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+              decoration: BoxDecoration(
+                color: Color.lerp(const Color(0xFFFEE2E2), const Color(0xFFFECACA), t),
+                border: Border(
+                  left: BorderSide(color: Color.lerp(AppColors.red600, AppColors.red800, t)!, width: 3),
+                  bottom: const BorderSide(color: Color(0xFFFCA5A5)),
+                ),
+              ),
+              child: child,
+            ),
+          );
+        },
+        child: _taskCardContent(task, statusInfo, isUnread: true),
+      );
+    }
 
     return InkWell(
-      onTap: () => setState(() => _selectedIndex = index),
+      onTap: () {
+        if (isUnread) _markTaskRead(task);
+        setState(() => _selectedIndex = index);
+      },
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
         decoration: BoxDecoration(
           color: isSelected ? AppColors.blue50 : Colors.white,
           border: const Border(bottom: BorderSide(color: AppColors.slate100)),
         ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+        child: _taskCardContent(task, statusInfo),
+      ),
+    );
+  }
+
+  Widget _taskCardContent(TaskModel task, _StatusStyle statusInfo, {bool isUnread = false}) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Wrap(
-                    spacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text(task.taskCode, style: const TextStyle(fontSize: 12, fontFamily: 'monospace', fontWeight: FontWeight.w600, color: AppColors.slate700)),
-                      const Text('·', style: TextStyle(fontSize: 12, color: AppColors.slate400)),
-                      Text(task.department, style: const TextStyle(fontSize: 12, color: AppColors.slate500)),
-                      const Text('·', style: TextStyle(fontSize: 12, color: AppColors.slate400)),
-                      Text('Due ${_fmtDate(task.dueDate)}', style: const TextStyle(fontSize: 12, color: AppColors.slate500)),
-                      if (task.visibility == 'md_private') ...[
-                        const Text('·', style: TextStyle(fontSize: 12, color: AppColors.slate400)),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                          decoration: BoxDecoration(color: AppColors.slate100, borderRadius: BorderRadius.circular(3)),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.lock, size: 10, color: AppColors.slate700),
-                              SizedBox(width: 3),
-                              Text('MD-private', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: AppColors.slate700)),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                  const SizedBox(height: 5),
-                  Text(task.title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.slate900)),
-                  const SizedBox(height: 3),
-                  Text('Assigned to ${task.assignedToName ?? 'Unknown'} · ${task.priorityLabel}', style: const TextStyle(fontSize: 12, color: AppColors.slate600)),
-                  if (_queryTaskIds.contains(task.id)) ...[
-                    const SizedBox(height: 6),
+                  Text(task.taskCode, style: const TextStyle(fontSize: 12, fontFamily: 'monospace', fontWeight: FontWeight.w600, color: AppColors.slate700)),
+                  const Text('·', style: TextStyle(fontSize: 12, color: AppColors.slate400)),
+                  Text(task.department, style: const TextStyle(fontSize: 12, color: AppColors.slate500)),
+                  const Text('·', style: TextStyle(fontSize: 12, color: AppColors.slate400)),
+                  Text('Due ${_fmtDate(task.dueDate)}', style: const TextStyle(fontSize: 12, color: AppColors.slate500)),
+                  if (task.visibility == 'md_private') ...[
+                    const Text('·', style: TextStyle(fontSize: 12, color: AppColors.slate400)),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFEF3C7),
-                        borderRadius: BorderRadius.circular(4),
-                        border: Border.all(color: const Color(0xFFFDE68A)),
-                      ),
-                      child: Row(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                      decoration: BoxDecoration(color: AppColors.slate100, borderRadius: BorderRadius.circular(3)),
+                      child: const Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.help_outline, size: 12, color: Color(0xFFB45309)),
-                          const SizedBox(width: 4),
-                          Text(
-                            'Query pending on you',
-                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFFB45309)),
-                          ),
+                          Icon(Icons.lock, size: 10, color: AppColors.slate700),
+                          SizedBox(width: 3),
+                          Text('MD-private', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: AppColors.slate700)),
                         ],
                       ),
                     ),
                   ],
+                  if (isUnread)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                      decoration: BoxDecoration(color: AppColors.red600, borderRadius: BorderRadius.circular(3)),
+                      child: const Text('NEW', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: Colors.white, letterSpacing: 0.5)),
+                    ),
                 ],
               ),
-            ),
-            const SizedBox(width: 12),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(color: statusInfo.bg, borderRadius: BorderRadius.circular(4)),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(statusInfo.icon, size: 12, color: statusInfo.color),
-                  const SizedBox(width: 4),
-                  Text(task.isOverdue ? 'Overdue' : _statusLabel(task.status), style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: statusInfo.color)),
-                ],
-              ),
-            ),
-          ],
+              const SizedBox(height: 5),
+              Text(task.title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.slate900)),
+              const SizedBox(height: 3),
+              Text('Assigned to ${task.assignedToName ?? 'Unknown'} · ${task.priorityLabel}', style: const TextStyle(fontSize: 12, color: AppColors.slate600)),
+              if (_queryTaskIds.contains(task.id)) ...[
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF3C7),
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: const Color(0xFFFDE68A)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.help_outline, size: 12, color: Color(0xFFB45309)),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Query pending on you',
+                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFFB45309)),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
-      ),
+        const SizedBox(width: 12),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(color: statusInfo.bg, borderRadius: BorderRadius.circular(4)),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(statusInfo.icon, size: 12, color: statusInfo.color),
+              const SizedBox(width: 4),
+              Text(task.isOverdue ? 'Overdue' : _statusLabel(task.status), style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: statusInfo.color)),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
