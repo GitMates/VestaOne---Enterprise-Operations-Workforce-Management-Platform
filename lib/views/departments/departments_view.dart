@@ -18,6 +18,9 @@ class DepartmentsView extends StatefulWidget {
 class _DepartmentsViewState extends State<DepartmentsView>
     with SingleTickerProviderStateMixin {
   late TabController _tabCtl;
+  Set<String> _deptFilter = {};
+  Set<String> _roleFilter = {};
+  Set<String> _statusFilter = {};
 
   final _deptService = DepartmentService();
   final _empService = EmployeeService();
@@ -732,12 +735,42 @@ class _DepartmentsViewState extends State<DepartmentsView>
 
   // ── Employees Tab ──────────────────────────────────────
 
+  static const _memberColumnWidths = <int, TableColumnWidth>{
+    0: FlexColumnWidth(2.0),
+    1: FlexColumnWidth(1.5),
+    2: FlexColumnWidth(1.0),
+    3: FlexColumnWidth(0.8),
+  };
+
+  /// Registered members with an approved account. Sign-ups still waiting for
+  /// approval cannot log in yet and are handled in User Management.
+  List<EmployeeModel> get _registeredMembers => _employees.where((e) => !e.isPending).toList();
+
+  String _statusLabel(EmployeeModel e) => e.status[0].toUpperCase() + e.status.substring(1);
+
   Widget _employeesTab() {
+    final members = _registeredMembers;
+
+    final deptOptions = [
+      'Executive Office',
+      ..._activeDepartments.map((d) => d.name),
+      if (members.any((e) => _deptNameForEmployee(e) == '—')) '—',
+    ];
+    const roleOptions = ['Managing Director', 'General Manager', 'HOD'];
+    const statusOptions = ['Active', 'Inactive'];
+
+    // Ignore a selected department that has since been deactivated or renamed
+    final deptFilter = _deptFilter.intersection(deptOptions.toSet());
+    final filtered = members.where((e) =>
+        (deptFilter.isEmpty || deptFilter.contains(_deptNameForEmployee(e))) &&
+        (_roleFilter.isEmpty || _roleFilter.contains(e.roleName)) &&
+        (_statusFilter.isEmpty || _statusFilter.contains(_statusLabel(e)))).toList();
+
     return Column(
       children: [
         Expanded(
-          child: _employees.isEmpty
-              ? _emptyState('No members found', 'People will appear here as they sign up')
+          child: members.isEmpty
+              ? _emptyState('No members found', 'People will appear here once their account is approved')
               : Container(
                   margin: const EdgeInsets.all(24),
                   decoration: BoxDecoration(
@@ -747,44 +780,41 @@ class _DepartmentsViewState extends State<DepartmentsView>
                   ),
                   clipBehavior: Clip.antiAlias,
                   child: SingleChildScrollView(
-                    child: Table(
-                      border: const TableBorder(horizontalInside: BorderSide(color: AppColors.slate100)),
-                      columnWidths: const {
-                        0: FlexColumnWidth(2.0),
-                        1: FlexColumnWidth(1.5),
-                        2: FlexColumnWidth(1.0),
-                        3: FlexColumnWidth(0.8),
-                      },
+                    child: Column(
                       children: [
-                        TableRow(
-                          decoration: const BoxDecoration(color: AppColors.slate50),
+                        Table(
+                          columnWidths: _memberColumnWidths,
                           children: [
-                            _memberHeaderCell('Full Name'),
-                            _memberHeaderCell('Department'),
-                            _memberHeaderCell('Role'),
-                            _memberHeaderCell('Status'),
+                            TableRow(
+                              decoration: const BoxDecoration(color: AppColors.slate50),
+                              children: [
+                                _memberHeaderCell('Full Name'),
+                                _memberHeaderCell('Department', filter: _ColumnFilterButton(
+                                  label: 'Department',
+                                  options: deptOptions,
+                                  selected: deptFilter,
+                                  onApply: (v) => setState(() => _deptFilter = v),
+                                )),
+                                _memberHeaderCell('Role', filter: _ColumnFilterButton(
+                                  label: 'Role',
+                                  options: roleOptions,
+                                  selected: _roleFilter,
+                                  onApply: (v) => setState(() => _roleFilter = v),
+                                )),
+                                _memberHeaderCell('Status', filter: _ColumnFilterButton(
+                                  label: 'Status',
+                                  options: statusOptions,
+                                  selected: _statusFilter,
+                                  onApply: (v) => setState(() => _statusFilter = v),
+                                )),
+                              ],
+                            ),
                           ],
                         ),
-                        ..._employees.asMap().entries.map((entry) {
-                          final e = entry.value;
-                          final deptName = _deptNameForEmployee(e);
-                          return TableRow(
-                            decoration: BoxDecoration(color: entry.key.isEven ? Colors.white : const Color(0xFFFAFAFA)),
-                            children: [
-                              _memberCell(Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(e.fullName, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.slate900)),
-                                  Text(e.email, style: const TextStyle(fontSize: 11, color: AppColors.slate500)),
-                                ],
-                              )),
-                              _memberCell(Text(deptName, style: const TextStyle(fontSize: 13, color: AppColors.slate700))),
-                              _memberCell(_roleBadge(e.roleName)),
-                              _memberCell(_statusBadge(e.status)),
-                            ],
-                          );
-                        }),
+                        if (filtered.isEmpty)
+                          _emptyState('No members found', 'No members match the selected filters')
+                        else
+                          _memberRows(filtered),
                       ],
                     ),
                   ),
@@ -794,12 +824,45 @@ class _DepartmentsViewState extends State<DepartmentsView>
     );
   }
 
-  Widget _memberHeaderCell(String text) {
+  Widget _memberRows(List<EmployeeModel> members) {
+    return Table(
+      border: const TableBorder(horizontalInside: BorderSide(color: AppColors.slate100)),
+      columnWidths: _memberColumnWidths,
+      children: members.asMap().entries.map((entry) {
+        final e = entry.value;
+        return TableRow(
+          decoration: BoxDecoration(color: entry.key.isEven ? Colors.white : const Color(0xFFFAFAFA)),
+          children: [
+            _memberCell(Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(e.fullName, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.slate900)),
+                Text(e.email, style: const TextStyle(fontSize: 11, color: AppColors.slate500)),
+              ],
+            )),
+            _memberCell(Text(_deptNameForEmployee(e), style: const TextStyle(fontSize: 13, color: AppColors.slate700))),
+            _memberCell(_roleBadge(e.roleName)),
+            _memberCell(_statusBadge(e.status)),
+          ],
+        );
+      }).toList(),
+    );
+  }
+
+  Widget _memberHeaderCell(String text, {Widget? filter}) {
     return TableCell(
       verticalAlignment: TableCellVerticalAlignment.middle,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        child: Text(text, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.slate600)),
+        child: Row(
+          children: [
+            Flexible(
+              child: Text(text, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.slate600)),
+            ),
+            if (filter != null) ...[const SizedBox(width: 6), filter],
+          ],
+        ),
       ),
     );
   }
@@ -815,10 +878,10 @@ class _DepartmentsViewState extends State<DepartmentsView>
   }
 
   String _deptNameForEmployee(EmployeeModel e) {
-    if (e.departmentId == null) return 'Executive Office';
+    if (e.departmentId == null) return e.isMD || e.isGM ? 'Executive Office' : '—';
     final match = _departments.where((d) => d.id == e.departmentId);
     if (match.isNotEmpty) return match.first.name;
-    return e.departmentId ?? '—';
+    return '—';
   }
 
   Widget _roleBadge(String role) {
@@ -881,8 +944,7 @@ class _DepartmentsViewState extends State<DepartmentsView>
     final gm = _employees.where((e) => e.isGM && e.isActive).toList();
     final hods = _employees.where((e) => e.isHOD && e.isActive).toList();
 
-    final allIds = [...md, ...gm, ...hods].map((e) => e.id).toSet();
-    final allExpanded = allIds.isNotEmpty && allIds.every((id) => _expandedNodes.contains(id));
+    final hasHodLevel = hods.isNotEmpty || _activeDepartments.isNotEmpty;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
@@ -896,32 +958,9 @@ class _DepartmentsViewState extends State<DepartmentsView>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                const Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Reporting Hierarchy Tree', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: AppColors.slate900)),
-                      SizedBox(height: 4),
-                      Text('Expand or collapse management layers across MD, GM, and HODs', style: TextStyle(fontSize: 12, color: AppColors.slate500)),
-                    ],
-                  ),
-                ),
-                TextButton.icon(
-                  onPressed: () => setState(() {
-                    if (allExpanded) {
-                      _expandedNodes.clear();
-                    } else {
-                      _expandedNodes.addAll(allIds);
-                    }
-                  }),
-                  icon: Icon(allExpanded ? Icons.unfold_less : Icons.unfold_more, size: 16),
-                  label: Text(allExpanded ? 'Collapse All' : 'Expand All'),
-                  style: TextButton.styleFrom(textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                ),
-              ],
-            ),
+            const Text('Reporting Hierarchy Tree', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: AppColors.slate900)),
+            const SizedBox(height: 4),
+            const Text('Expand or collapse management layers across MD, GM, and HODs', style: TextStyle(fontSize: 12, color: AppColors.slate500)),
             const SizedBox(height: 20),
             if (md.isEmpty && gm.isEmpty && hods.isEmpty)
               _emptyState('No hierarchy data', 'People will appear here as they sign up and get activated')
@@ -933,6 +972,7 @@ class _DepartmentsViewState extends State<DepartmentsView>
                 color: AppColors.blue700,
                 bg: AppColors.blue50,
                 childCount: gm.length + hods.length,
+                expandable: gm.isNotEmpty || hasHodLevel,
                 children: _expandedNodes.contains(e.id)
                     ? _buildGmLevel(gm, hods)
                     : null,
@@ -954,6 +994,8 @@ class _DepartmentsViewState extends State<DepartmentsView>
         color: const Color(0xFF4338CA),
         bg: const Color(0xFFEEF2FF),
         childCount: hods.length,
+        // Vacant departments are listed too, so this level opens without HODs
+        expandable: hods.isNotEmpty || _activeDepartments.isNotEmpty,
         children: _expandedNodes.contains(e.id)
             ? _buildHodLevel(hods)
             : null,
@@ -1011,10 +1053,10 @@ class _DepartmentsViewState extends State<DepartmentsView>
     required Color color,
     required Color bg,
     required int childCount,
+    bool expandable = false,
     List<Widget>? children,
   }) {
     final isExpanded = _expandedNodes.contains(emp.id);
-    final hasChildren = childCount > 0;
 
     return Container(
       margin: EdgeInsets.only(left: depth > 0 ? 24.0 : 0),
@@ -1027,7 +1069,7 @@ class _DepartmentsViewState extends State<DepartmentsView>
         children: [
           const SizedBox(height: 6),
           InkWell(
-            onTap: hasChildren
+            onTap: expandable
                 ? () => setState(() {
                     if (isExpanded) {
                       _expandedNodes.remove(emp.id);
@@ -1046,7 +1088,7 @@ class _DepartmentsViewState extends State<DepartmentsView>
               ),
               child: Row(
                 children: [
-                  if (hasChildren)
+                  if (expandable)
                     Icon(isExpanded ? Icons.keyboard_arrow_down : Icons.keyboard_arrow_right, size: 20, color: color)
                   else
                     const SizedBox(width: 20),
@@ -1074,7 +1116,7 @@ class _DepartmentsViewState extends State<DepartmentsView>
                     ),
                   ),
                   _statusBadge(emp.status),
-                  if (hasChildren) ...[
+                  if (childCount > 0) ...[
                     const SizedBox(width: 12),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -1152,6 +1194,147 @@ class _DepartmentsViewState extends State<DepartmentsView>
             Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.slate600)),
             const SizedBox(height: 4),
             Text(subtitle, style: const TextStyle(fontSize: 12, color: AppColors.slate400)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Funnel icon for a table header that opens a checkbox menu. Changes only take
+/// effect on Apply; closing the menu any other way discards them.
+class _ColumnFilterButton extends StatefulWidget {
+  final String label;
+  final List<String> options;
+  final Set<String> selected;
+  final ValueChanged<Set<String>> onApply;
+
+  const _ColumnFilterButton({
+    required this.label,
+    required this.options,
+    required this.selected,
+    required this.onApply,
+  });
+
+  @override
+  State<_ColumnFilterButton> createState() => _ColumnFilterButtonState();
+}
+
+class _ColumnFilterButtonState extends State<_ColumnFilterButton> {
+  static const _menuColor = Color(0xFF252B37);
+  static const _menuBorder = Color(0xFF414651);
+
+  final _menu = MenuController();
+  Set<String> _draft = {};
+
+  void _toggleMenu() {
+    if (_menu.isOpen) {
+      _menu.close();
+      return;
+    }
+    setState(() => _draft = {...widget.selected});
+    _menu.open();
+  }
+
+  void _toggleOption(String option) {
+    setState(() {
+      if (!_draft.remove(option)) _draft.add(option);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MenuAnchor(
+      controller: _menu,
+      onClose: () {
+        if (mounted) setState(() {});
+      },
+      alignmentOffset: const Offset(-12, 8),
+      style: MenuStyle(
+        backgroundColor: const WidgetStatePropertyAll(_menuColor),
+        surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+        elevation: const WidgetStatePropertyAll(8),
+        padding: const WidgetStatePropertyAll(EdgeInsets.zero),
+        shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+      ),
+      menuChildren: [
+        SizedBox(
+          width: 220,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 320),
+                child: SingleChildScrollView(
+                  primary: false, // the menu already uses the primary scroll controller
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Column(children: widget.options.map(_optionRow).toList()),
+                ),
+              ),
+              const Divider(height: 1, color: _menuBorder),
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: SizedBox(
+                  width: double.infinity,
+                  height: 34,
+                  child: ElevatedButton(
+                    onPressed: () {
+                      _menu.close();
+                      widget.onApply({..._draft});
+                    },
+                    style: ElevatedButton.styleFrom(
+                      padding: EdgeInsets.zero,
+                      shape: const StadiumBorder(),
+                      textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                    child: const Text('Apply'),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+      child: Tooltip(
+        message: 'Filter by ${widget.label}',
+        child: InkWell(
+          onTap: _toggleMenu,
+          borderRadius: BorderRadius.circular(4),
+          child: Padding(
+            padding: const EdgeInsets.all(2),
+            child: Icon(
+              Icons.filter_list,
+              size: 16,
+              color: widget.selected.isNotEmpty || _menu.isOpen ? AppColors.blue700 : AppColors.slate500,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _optionRow(String option) {
+    return InkWell(
+      onTap: () => _toggleOption(option),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 18,
+              height: 18,
+              child: Checkbox(
+                value: _draft.contains(option),
+                onChanged: (_) => _toggleOption(option),
+                activeColor: AppColors.blue600,
+                checkColor: Colors.white,
+                side: const BorderSide(color: _menuBorder, width: 1.5),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(child: Text(option, style: const TextStyle(fontSize: 13, color: AppColors.slate200))),
           ],
         ),
       ),
