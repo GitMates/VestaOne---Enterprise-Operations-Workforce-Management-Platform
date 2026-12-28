@@ -18,7 +18,9 @@ class DepartmentsView extends StatefulWidget {
 class _DepartmentsViewState extends State<DepartmentsView>
     with SingleTickerProviderStateMixin {
   late TabController _tabCtl;
-  String _memberGroupBy = 'none';
+  Set<String> _deptFilter = {};
+  Set<String> _roleFilter = {};
+  Set<String> _statusFilter = {};
 
   final _deptService = DepartmentService();
   final _empService = EmployeeService();
@@ -744,48 +746,33 @@ class _DepartmentsViewState extends State<DepartmentsView>
   /// approval cannot log in yet and are handled in User Management.
   List<EmployeeModel> get _registeredMembers => _employees.where((e) => !e.isPending).toList();
 
-  String _memberGroupOf(EmployeeModel e) {
-    switch (_memberGroupBy) {
-      case 'department':
-        return _deptNameForEmployee(e);
-      case 'role':
-        return e.roleName;
-      default:
-        return e.status[0].toUpperCase() + e.status.substring(1);
-    }
-  }
-
-  /// Groups in a fixed order; groups without members are left out.
-  Map<String, List<EmployeeModel>> _groupMembers(List<EmployeeModel> members) {
-    final order = switch (_memberGroupBy) {
-      'department' => ['Executive Office', ..._departments.map((d) => d.name)],
-      'role' => ['Managing Director', 'General Manager', 'HOD'],
-      _ => ['Active', 'Inactive'],
-    };
-    final groups = {for (final name in order) name: <EmployeeModel>[]};
-    for (final e in members) {
-      groups.putIfAbsent(_memberGroupOf(e), () => []).add(e);
-    }
-    groups.removeWhere((_, list) => list.isEmpty);
-    return groups;
-  }
+  String _statusLabel(EmployeeModel e) => e.status[0].toUpperCase() + e.status.substring(1);
 
   Widget _employeesTab() {
     final members = _registeredMembers;
 
+    final deptOptions = [
+      'Executive Office',
+      ..._activeDepartments.map((d) => d.name),
+      if (members.any((e) => _deptNameForEmployee(e) == '—')) '—',
+    ];
+    const roleOptions = ['Managing Director', 'General Manager', 'HOD'];
+    const statusOptions = ['Active', 'Inactive'];
+
+    // Ignore a selected department that has since been deactivated or renamed
+    final deptFilter = _deptFilter.intersection(deptOptions.toSet());
+    final filtered = members.where((e) =>
+        (deptFilter.isEmpty || deptFilter.contains(_deptNameForEmployee(e))) &&
+        (_roleFilter.isEmpty || _roleFilter.contains(e.roleName)) &&
+        (_statusFilter.isEmpty || _statusFilter.contains(_statusLabel(e)))).toList();
+
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
-          child: _memberGroupByBar(),
-        ),
         Expanded(
           child: members.isEmpty
               ? _emptyState('No members found', 'People will appear here once their account is approved')
               : Container(
-                  width: double.infinity,
-                  margin: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+                  margin: const EdgeInsets.all(24),
                   decoration: BoxDecoration(
                     color: Colors.white,
                     borderRadius: BorderRadius.circular(8),
@@ -802,63 +789,38 @@ class _DepartmentsViewState extends State<DepartmentsView>
                               decoration: const BoxDecoration(color: AppColors.slate50),
                               children: [
                                 _memberHeaderCell('Full Name'),
-                                _memberHeaderCell('Department'),
-                                _memberHeaderCell('Role'),
-                                _memberHeaderCell('Status'),
+                                _memberHeaderCell('Department', filter: _ColumnFilterButton(
+                                  label: 'Department',
+                                  options: deptOptions,
+                                  selected: deptFilter,
+                                  onApply: (v) => setState(() => _deptFilter = v),
+                                )),
+                                _memberHeaderCell('Role', filter: _ColumnFilterButton(
+                                  label: 'Role',
+                                  options: roleOptions,
+                                  selected: _roleFilter,
+                                  onApply: (v) => setState(() => _roleFilter = v),
+                                )),
+                                _memberHeaderCell('Status', filter: _ColumnFilterButton(
+                                  label: 'Status',
+                                  options: statusOptions,
+                                  selected: _statusFilter,
+                                  onApply: (v) => setState(() => _statusFilter = v),
+                                )),
                               ],
                             ),
                           ],
                         ),
-                        if (_memberGroupBy == 'none')
-                          _memberRows(members)
+                        if (filtered.isEmpty)
+                          _emptyState('No members found', 'No members match the selected filters')
                         else
-                          for (final group in _groupMembers(members).entries) ...[
-                            _memberGroupHeader(group.key, group.value.length),
-                            _memberRows(group.value),
-                          ],
+                          _memberRows(filtered),
                       ],
                     ),
                   ),
                 ),
         ),
       ],
-    );
-  }
-
-  Widget _memberGroupByBar() {
-    const options = [('none', 'None'), ('department', 'Department'), ('role', 'Role'), ('status', 'Status')];
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        const Text('Group by', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.slate600)),
-        for (final (value, label) in options)
-          ChoiceChip(
-            label: Text(label),
-            selected: _memberGroupBy == value,
-            onSelected: (_) => setState(() => _memberGroupBy = value),
-            showCheckmark: false,
-            backgroundColor: Colors.white,
-            selectedColor: AppColors.blue50,
-            side: BorderSide(color: _memberGroupBy == value ? AppColors.blue600 : AppColors.slate300),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-            labelStyle: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: _memberGroupBy == value ? AppColors.blue700 : AppColors.slate600,
-            ),
-          ),
-      ],
-    );
-  }
-
-  Widget _memberGroupHeader(String name, int count) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      color: AppColors.slate100,
-      child: Text('$name ($count)', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.slate700)),
     );
   }
 
@@ -888,12 +850,19 @@ class _DepartmentsViewState extends State<DepartmentsView>
     );
   }
 
-  Widget _memberHeaderCell(String text) {
+  Widget _memberHeaderCell(String text, {Widget? filter}) {
     return TableCell(
       verticalAlignment: TableCellVerticalAlignment.middle,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        child: Text(text, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.slate600)),
+        child: Row(
+          children: [
+            Flexible(
+              child: Text(text, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.slate600)),
+            ),
+            if (filter != null) ...[const SizedBox(width: 6), filter],
+          ],
+        ),
       ),
     );
   }
@@ -1225,6 +1194,147 @@ class _DepartmentsViewState extends State<DepartmentsView>
             Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.slate600)),
             const SizedBox(height: 4),
             Text(subtitle, style: const TextStyle(fontSize: 12, color: AppColors.slate400)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Funnel icon for a table header that opens a checkbox menu. Changes only take
+/// effect on Apply; closing the menu any other way discards them.
+class _ColumnFilterButton extends StatefulWidget {
+  final String label;
+  final List<String> options;
+  final Set<String> selected;
+  final ValueChanged<Set<String>> onApply;
+
+  const _ColumnFilterButton({
+    required this.label,
+    required this.options,
+    required this.selected,
+    required this.onApply,
+  });
+
+  @override
+  State<_ColumnFilterButton> createState() => _ColumnFilterButtonState();
+}
+
+class _ColumnFilterButtonState extends State<_ColumnFilterButton> {
+  static const _menuColor = Color(0xFF252B37);
+  static const _menuBorder = Color(0xFF414651);
+
+  final _menu = MenuController();
+  Set<String> _draft = {};
+
+  void _toggleMenu() {
+    if (_menu.isOpen) {
+      _menu.close();
+      return;
+    }
+    setState(() => _draft = {...widget.selected});
+    _menu.open();
+  }
+
+  void _toggleOption(String option) {
+    setState(() {
+      if (!_draft.remove(option)) _draft.add(option);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MenuAnchor(
+      controller: _menu,
+      onClose: () {
+        if (mounted) setState(() {});
+      },
+      alignmentOffset: const Offset(-12, 8),
+      style: MenuStyle(
+        backgroundColor: const WidgetStatePropertyAll(_menuColor),
+        surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+        elevation: const WidgetStatePropertyAll(8),
+        padding: const WidgetStatePropertyAll(EdgeInsets.zero),
+        shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+      ),
+      menuChildren: [
+        SizedBox(
+          width: 220,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 320),
+                child: SingleChildScrollView(
+                  primary: false, // the menu already uses the primary scroll controller
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Column(children: widget.options.map(_optionRow).toList()),
+                ),
+              ),
+              const Divider(height: 1, color: _menuBorder),
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: SizedBox(
+                  width: double.infinity,
+                  height: 34,
+                  child: ElevatedButton(
+                    onPressed: () {
+                      _menu.close();
+                      widget.onApply({..._draft});
+                    },
+                    style: ElevatedButton.styleFrom(
+                      padding: EdgeInsets.zero,
+                      shape: const StadiumBorder(),
+                      textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                    child: const Text('Apply'),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+      child: Tooltip(
+        message: 'Filter by ${widget.label}',
+        child: InkWell(
+          onTap: _toggleMenu,
+          borderRadius: BorderRadius.circular(4),
+          child: Padding(
+            padding: const EdgeInsets.all(2),
+            child: Icon(
+              Icons.filter_list,
+              size: 16,
+              color: widget.selected.isNotEmpty || _menu.isOpen ? AppColors.blue700 : AppColors.slate500,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _optionRow(String option) {
+    return InkWell(
+      onTap: () => _toggleOption(option),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 18,
+              height: 18,
+              child: Checkbox(
+                value: _draft.contains(option),
+                onChanged: (_) => _toggleOption(option),
+                activeColor: AppColors.blue600,
+                checkColor: Colors.white,
+                side: const BorderSide(color: _menuBorder, width: 1.5),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(child: Text(option, style: const TextStyle(fontSize: 13, color: AppColors.slate200))),
           ],
         ),
       ),
