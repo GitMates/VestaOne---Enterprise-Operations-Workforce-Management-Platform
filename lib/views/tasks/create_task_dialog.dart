@@ -65,7 +65,8 @@ class _CreateTaskDialogState extends State<CreateTaskDialog> {
   List<String> get _priorityOptions {
     final base = ['Low', 'Medium', 'High', 'Critical'];
     if (_isMD && _isAssignToSelf) {
-      return [...base, 'Meetings & Appointments', 'Personal Task', 'Clients', 'Follow Ups'];
+      // Personal tasks, clients and follow ups are added from their dashboard cards
+      return [...base, 'Meetings & Appointments'];
     }
     if (_isGM && _isAssignToMD) {
       return [...base, 'Meetings & Appointments'];

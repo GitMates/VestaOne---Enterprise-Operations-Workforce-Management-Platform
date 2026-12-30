@@ -6,6 +6,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../backend/department_service.dart';
 import '../../backend/employee_service.dart';
+import '../../backend/finance_service.dart';
+import '../../backend/personal_reminder_service.dart';
 import '../../backend/query_service.dart';
 import '../../backend/supabase_client.dart';
 import '../../backend/task_read_service.dart';
@@ -19,6 +21,8 @@ import '../../utils/task_sync_helper.dart';
 import '../../utils/web_url_helper.dart';
 import '../tasks/query_widgets.dart';
 import '../tasks/reopen_notes.dart';
+import 'finance_dialog.dart';
+import 'personal_reminders_dialog.dart';
 
 class DashboardView extends StatefulWidget {
   final EmployeeModel user;
@@ -34,9 +38,17 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
   final _queryService = QueryService();
   final _taskReadService = TaskReadService();
 
+  final _financeService = FinanceService();
+
   Map<String, int> _counts = {};
+  int _financePending = 0;
+  final _personalReminderService = PersonalReminderService();
+  Map<String, int> _personalPending = {};
   List<Map<String, dynamic>> _deptStats = [];
   bool _loading = true;
+
+  /// The MD and GM share the reminder lists behind the summary cards.
+  bool get _isExec => widget.user.isMD || widget.user.isGM;
 
   final Set<int> _expandedRows = {};
   final Map<int, List<TaskModel>> _rowTasks = {};
@@ -132,7 +144,21 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
     super.dispose();
   }
 
+  Future<void> _loadReminderCounts() async {
+    if (!_isExec) return;
+    // Separately, so one failing does not hide the other
+    await Future.wait([
+      _financeService.getPendingCount().then((count) {
+        if (mounted) setState(() => _financePending = count);
+      }).catchError((_) {}),
+      _personalReminderService.getPendingCounts().then((counts) {
+        if (mounted) setState(() => _personalPending = counts);
+      }).catchError((_) {}),
+    ]);
+  }
+
   Future<void> _loadData() async {
+    _loadReminderCounts();
     final showCompleted = _showCompleted;
     try {
       final results = await Future.wait([
@@ -280,15 +306,18 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
   Widget _summaryCards() {
     final financeCritical = _counts['finance_critical'] ?? 0;
     final meetings = _counts['meetings'] ?? 0;
-    final personalTasks = _counts['personal_tasks'] ?? 0;
-    final clients = _counts['clients'] ?? 0;
-    final followUps = _counts['follow_ups'] ?? 0;
+    final personalTasks = (_isExec ? _personalPending : _counts)['personal_tasks'] ?? 0;
+    final clients = (_isExec ? _personalPending : _counts)['clients'] ?? 0;
+    final followUps = (_isExec ? _personalPending : _counts)['follow_ups'] ?? 0;
 
     final cards = [
-      _CardData('Finance', '$financeCritical', financeCritical == 0 ? 'No critical finance tasks' : '$financeCritical critical priority task${financeCritical == 1 ? '' : 's'}', Icons.account_balance_wallet_outlined, AppColors.emerald700, const Color(0xFFD1FAE5), 'finance_critical'),
+      if (_isExec)
+        _CardData('Finance', '$_financePending', _financePending == 0 ? 'No pending finance entries' : '$_financePending pending finance entr${_financePending == 1 ? 'y' : 'ies'}', Icons.account_balance_wallet_outlined, AppColors.emerald700, const Color(0xFFD1FAE5), 'finance')
+      else
+        _CardData('Finance', '$financeCritical', financeCritical == 0 ? 'No critical finance tasks' : '$financeCritical critical priority task${financeCritical == 1 ? '' : 's'}', Icons.account_balance_wallet_outlined, AppColors.emerald700, const Color(0xFFD1FAE5), 'finance_critical'),
       _CardData('Meetings & Appointments', '$meetings', meetings == 0 ? 'No scheduled meetings' : 'Scheduled this week', Icons.event_outlined, AppColors.blue700, const Color(0xFFDBEAFE), 'meetings'),
-      _CardData('Personal Tasks', '$personalTasks', personalTasks == 0 ? 'No personal tasks' : '$personalTasks task${personalTasks == 1 ? '' : 's'} assigned', Icons.task_alt_outlined, const Color(0xFFB45309), const Color(0xFFFEF3C7), 'personal_tasks'),
-      _CardData('Clients', '$clients', clients == 0 ? 'No client tasks' : 'Active client tasks', Icons.people_outline, AppColors.slate900, AppColors.slate100, 'clients'),
+      _CardData('Personal Tasks', '$personalTasks', personalTasks == 0 ? 'No personal tasks' : '$personalTasks pending task${personalTasks == 1 ? '' : 's'}', Icons.task_alt_outlined, const Color(0xFFB45309), const Color(0xFFFEF3C7), 'personal_tasks'),
+      _CardData('Clients', '$clients', clients == 0 ? 'No client tasks' : '$clients pending', Icons.people_outline, AppColors.slate900, AppColors.slate100, 'clients'),
       _CardData('Follow Ups', '$followUps', followUps == 0 ? 'All caught up' : '$followUps pending follow up${followUps == 1 ? '' : 's'}', Icons.replay_outlined, AppColors.red600, const Color(0xFFFEE2E2), 'follow_ups'),
     ];
 
@@ -378,6 +407,26 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
   }
 
   Future<void> _showCardDetailDialog(_CardData card) async {
+    if (card.cardType == 'finance') {
+      await showDialog(context: context, builder: (_) => FinanceDialog(user: widget.user));
+      _loadReminderCounts();
+      return;
+    }
+    if (_isExec && const {'personal_tasks', 'clients', 'follow_ups'}.contains(card.cardType)) {
+      await showDialog(
+        context: context,
+        builder: (_) => PersonalRemindersDialog(
+          user: widget.user,
+          category: card.cardType,
+          title: card.label,
+          icon: card.icon,
+          color: card.valueColor,
+          iconBg: card.iconBg,
+        ),
+      );
+      _loadReminderCounts();
+      return;
+    }
     showDialog(
       context: context,
       builder: (ctx) => _CardDetailDialog(
