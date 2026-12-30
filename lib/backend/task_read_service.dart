@@ -9,7 +9,8 @@ class TaskReadService {
     final rows = await supabase
         .from('tasks')
         .select('department')
-        .eq('is_read', false);
+        .eq('is_read', false)
+        .isFilter('verified_at', null);
     final counts = <String, int>{};
     for (final row in rows) {
       final dept = row['department'] as String;

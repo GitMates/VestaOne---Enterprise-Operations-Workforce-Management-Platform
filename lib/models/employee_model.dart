@@ -80,6 +80,13 @@ class EmployeeModel {
 
   bool get isActive => status == 'active';
   bool get isPending => status == 'pending';
+  /// The matrix group of the MD/GM; null for staff, who belong to a department.
+  String? get executiveGroup => isMD
+      ? 'Managing Director'
+      : isGM
+          ? 'General Manager'
+          : null;
+
   bool get isMD => roleId == 'md';
   bool get isGM => roleId == 'gm';
   bool get isHOD => roleId == 'hod';

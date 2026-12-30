@@ -17,6 +17,8 @@ import '../../models/task_model.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/task_sync_helper.dart';
 import '../../utils/web_url_helper.dart';
+import '../tasks/query_widgets.dart';
+import '../tasks/reopen_notes.dart';
 
 class DashboardView extends StatefulWidget {
   final EmployeeModel user;
@@ -44,6 +46,17 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
   RealtimeChannel? _tasksChannel;
   TaskSyncBus? _syncBus;
   Timer? _pollTimer;
+
+  // Performance matrix shows either open/unverified tasks or the Completed bucket
+  bool _showCompleted = false;
+  final Set<String> _verifyingTasks = {};
+
+  // Performance matrix search
+  final _searchCtrl = TextEditingController();
+  String _searchQuery = '';
+  bool _searchTasksReady = false;
+  bool _searchFetching = false;
+  final Set<int> _searchCollapsedRows = {};
 
   Map<String, int> _unreadByDept = {};
   late AnimationController _blinkCtrl;
@@ -96,6 +109,10 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
     if (!mounted) return;
     _loadReadIds();
     _loadData();
+    if (_searchQuery.isNotEmpty) {
+      _loadSearchTasks();
+      return;
+    }
     for (final rowIdx in _expandedRows.toList()) {
       if (rowIdx < _deptStats.length) {
         _loadRowTasks(rowIdx, _deptStats[rowIdx], silent: true);
@@ -106,6 +123,7 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
   @override
   void dispose() {
     _blinkCtrl.dispose();
+    _searchCtrl.dispose();
     _pollTimer?.cancel();
     _syncBus?.dispose();
     if (_tasksChannel != null) {
@@ -115,19 +133,21 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
   }
 
   Future<void> _loadData() async {
+    final showCompleted = _showCompleted;
     try {
       final results = await Future.wait([
         _taskService.getDashboardCounts(widget.user.id),
-        _taskService.getDepartmentStats(),
+        _taskService.getDepartmentStats(verified: showCompleted),
         _queryService.getOpenQueryStatsByDepartment(),
       ]);
+      if (!mounted || showCompleted != _showCompleted) return;
       final deptStats = results[1] as List<Map<String, dynamic>>;
       final queryStats = results[2] as Map<String, DeptQueryInfo>;
 
       for (final stat in deptStats) {
         final dept = stat['department'] as String;
         final qInfo = queryStats[dept];
-        if (qInfo != null) {
+        if (qInfo != null && !showCompleted) {
           stat['depends'] = qInfo.depends;
           stat['depend_reason'] = qInfo.reason;
         }
@@ -139,8 +159,51 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
         _loading = false;
       });
     } catch (_) {
-      setState(() => _loading = false);
+      if (mounted && showCompleted == _showCompleted) setState(() => _loading = false);
     }
+  }
+
+  void _toggleCompletedView() {
+    setState(() {
+      _showCompleted = !_showCompleted;
+      _loading = true;
+      _expandedRows.clear();
+      _rowTasks.clear();
+      _rowQueryMap.clear();
+      _loadingRows.clear();
+      _selectedShareTasks.clear();
+      _searchCollapsedRows.clear();
+      _searchTasksReady = false;
+    });
+    _loadData();
+    if (_searchQuery.isNotEmpty) _loadSearchTasks();
+  }
+
+  Future<void> _verifyTask(TaskModel task) async {
+    if (!_verifyingTasks.add(task.id)) return;
+    setState(() {});
+    String? error;
+    try {
+      await _taskService.verifyTask(task.id);
+      _syncBus?.notify(task.id);
+    } catch (e) {
+      error = e is PostgrestException ? e.message : '$e';
+    }
+    if (!mounted) return;
+    setState(() {
+      _verifyingTasks.remove(task.id);
+      if (error == null && !_showCompleted) {
+        for (final tasks in _rowTasks.values) {
+          tasks.removeWhere((t) => t.id == task.id);
+        }
+      }
+    });
+    _refreshLive();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(error == null ? '"${task.title}" verified and moved to Completed' : 'Failed to verify: $error'),
+      backgroundColor: error == null ? AppColors.emerald700 : AppColors.red600,
+      behavior: SnackBarBehavior.floating,
+    ));
   }
 
   @override
@@ -328,7 +391,118 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
     );
   }
 
+  void _onSearchChanged(String value) {
+    final query = value.trim().toLowerCase();
+    if (query == _searchQuery) return;
+    final started = _searchQuery.isEmpty;
+    setState(() {
+      _searchQuery = query;
+      _searchCollapsedRows.clear();
+      if (started) _searchTasksReady = false;
+    });
+    if (started) _loadSearchTasks();
+  }
+
+  /// Loads the tasks of every row, since child tasks are otherwise only
+  /// fetched when a row is expanded.
+  Future<void> _loadSearchTasks() async {
+    if (_searchFetching) return;
+    _searchFetching = true;
+    final showCompleted = _showCompleted;
+    try {
+      final (tasks, openQueries) = await (
+        _taskService.getAllTasks(),
+        _queryService.getOpenQueries(),
+      ).wait;
+      if (!mounted || showCompleted != _showCompleted) return;
+      final queryByTask = {for (final q in openQueries) q.taskId: q};
+      setState(() {
+        for (var i = 0; i < _deptStats.length; i++) {
+          final stat = _deptStats[i];
+          final execId = stat['isExecutive'] == true ? stat['userId'] : null;
+          final rowTasks = tasks
+              .where((t) => t.isVerified == showCompleted && t.department == stat['department'] && (execId == null || t.assignedTo == execId))
+              .toList();
+          _rowTasks[i] = rowTasks;
+          _rowQueryMap[i] = {
+            for (final t in rowTasks)
+              if (queryByTask[t.id] != null) t.id: queryByTask[t.id]!,
+          };
+        }
+        _searchTasksReady = true;
+      });
+    } catch (_) {
+      // The live refresh timer retries while a search is active.
+    } finally {
+      _searchFetching = false;
+      // The view was switched mid-request: fetch again for the new one.
+      if (mounted && showCompleted != _showCompleted && _searchQuery.isNotEmpty) _loadSearchTasks();
+    }
+  }
+
+  bool _rowMatchesSearch(Map<String, dynamic> stat) =>
+      [stat['department'], stat['depends'], stat['depend_reason']]
+          .any((v) => v is String && v.toLowerCase().contains(_searchQuery));
+
+  /// Child tasks of a row matching the search on any column shown in the table.
+  List<TaskModel> _matchingTasks(int index) {
+    if (_searchQuery.isEmpty || !_searchTasksReady) return const [];
+    return (_rowTasks[index] ?? const <TaskModel>[]).where((t) {
+      final q = _rowQueryMap[index]?[t.id];
+      final due = t.dueDate;
+      return [
+        t.title,
+        t.description,
+        t.isOverdue ? 'overdue' : t.status.replaceAll('_', ' '),
+        '${due.day.toString().padLeft(2, '0')}/${due.month.toString().padLeft(2, '0')}/${due.year}',
+        q?.assignedToDepartment,
+        q?.assignedToName,
+        q?.reason,
+      ].any((v) => v != null && v.toLowerCase().contains(_searchQuery));
+    }).toList();
+  }
+
+  Widget _searchField() {
+    OutlineInputBorder border(Color color) =>
+        OutlineInputBorder(borderRadius: BorderRadius.circular(6), borderSide: BorderSide(color: color));
+
+    return TextField(
+      controller: _searchCtrl,
+      onChanged: _onSearchChanged,
+      style: const TextStyle(fontSize: 12, color: AppColors.slate900),
+      decoration: InputDecoration(
+        isDense: true,
+        hintText: 'Search departments or task titles',
+        hintStyle: const TextStyle(fontSize: 12, color: AppColors.slate400),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+        prefixIcon: const Icon(Icons.search, size: 16, color: AppColors.slate500),
+        prefixIconConstraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+        suffixIcon: _searchCtrl.text.isEmpty
+            ? null
+            : IconButton(
+                onPressed: () {
+                  _searchCtrl.clear();
+                  _onSearchChanged('');
+                },
+                icon: const Icon(Icons.close, size: 14, color: AppColors.slate500),
+                tooltip: 'Clear search',
+                padding: EdgeInsets.zero,
+              ),
+        suffixIconConstraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+        enabledBorder: border(AppColors.slate200),
+        focusedBorder: border(AppColors.blue700),
+      ),
+    );
+  }
+
   void _toggleRowExpansion(int index) {
+    // Rows opened by the search collapse independently of the normal state.
+    if (_matchingTasks(index).isNotEmpty) {
+      setState(() {
+        if (!_searchCollapsedRows.remove(index)) _searchCollapsedRows.add(index);
+      });
+      return;
+    }
     final stat = _deptStats[index];
     if (_expandedRows.contains(index)) {
       setState(() => _expandedRows.remove(index));
@@ -341,6 +515,7 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
   }
 
   Future<void> _loadRowTasks(int index, Map<String, dynamic> stat, {bool silent = false}) async {
+    final showCompleted = _showCompleted;
     if (!silent) {
       setState(() => _loadingRows.add(index));
     }
@@ -352,6 +527,7 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
       } else {
         tasks = await _taskService.getTasksByDepartment(stat['department'] as String);
       }
+      tasks = tasks.where((t) => t.isVerified == showCompleted).toList();
       final taskIds = tasks.map((t) => t.id).toSet();
       final openQueries = await _queryService.getOpenQueries();
       final qMap = <String, QueryModel>{};
@@ -360,13 +536,14 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
           qMap[q.taskId] = q;
         }
       }
+      if (!mounted || showCompleted != _showCompleted) return;
       setState(() {
         _rowTasks[index] = tasks;
         _rowQueryMap[index] = qMap;
         _loadingRows.remove(index);
       });
     } catch (_) {
-      setState(() => _loadingRows.remove(index));
+      if (mounted && showCompleted == _showCompleted) setState(() => _loadingRows.remove(index));
     }
   }
 
@@ -381,6 +558,17 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
       );
     }
 
+    final searching = _searchQuery.isNotEmpty;
+    final matches = <int, List<TaskModel>>{
+      if (searching)
+        for (var i = 0; i < _deptStats.length; i++) i: _matchingTasks(i),
+    };
+    final visibleRows = _deptStats
+        .asMap()
+        .entries
+        .where((e) => !searching || matches[e.key]!.isNotEmpty || _rowMatchesSearch(e.value))
+        .toList();
+
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
@@ -393,30 +581,55 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('Department Performance Matrix', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: AppColors.slate900)),
-                      const SizedBox(height: 2),
-                      Text(
-                        _deptStats.isEmpty && !_loading
+            child: LayoutBuilder(builder: (context, constraints) {
+              final title = Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _showCompleted ? 'Completed Tasks' : 'Department Performance Matrix',
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: AppColors.slate900),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    _showCompleted
+                        ? 'Completed tasks verified by the MD or GM'
+                        : _deptStats.isEmpty && !_loading
                             ? 'No tasks created yet — create your first task above'
                             : 'Live task delivery and dependency tracking across active departments',
-                        style: const TextStyle(fontSize: 12, color: AppColors.slate500),
-                      ),
-                    ],
+                    style: const TextStyle(fontSize: 12, color: AppColors.slate500),
                   ),
-                ),
-                TextButton(
-                  onPressed: () {},
-                  child: const Text('View Full Reports', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.blue700)),
-                ),
-              ],
-            ),
+                ],
+              );
+              final controls = Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  SizedBox(width: 260, child: _searchField()),
+                  OutlinedButton.icon(
+                    onPressed: _toggleCompletedView,
+                    icon: Icon(_showCompleted ? Icons.arrow_back : Icons.verified_outlined, size: 14),
+                    label: Text(_showCompleted ? 'Back to Matrix' : 'Completed Tasks'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: _showCompleted ? AppColors.slate700 : AppColors.emerald700,
+                      side: BorderSide(color: _showCompleted ? AppColors.slate200 : AppColors.emerald200),
+                      textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () {},
+                    child: const Text('View Full Reports', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.blue700)),
+                  ),
+                ],
+              );
+              if (constraints.maxWidth < 860) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [title, const SizedBox(height: 12), controls],
+                );
+              }
+              return Row(children: [Expanded(child: title), const SizedBox(width: 12), controls]);
+            }),
           ),
           if (_loading)
             const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
@@ -457,12 +670,23 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
                   ),
                 ),
                 // Data rows
-                ..._deptStats.asMap().entries.map((entry) {
+                if (visibleRows.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.all(32),
+                    child: Center(
+                      child: Text(
+                        _searchTasksReady ? 'No departments or tasks match "${_searchCtrl.text.trim()}"' : 'Searching tasks…',
+                        style: const TextStyle(fontSize: 13, color: AppColors.slate500),
+                      ),
+                    ),
+                  ),
+                ...visibleRows.map((entry) {
                   final i = entry.key;
                   final r = entry.value;
                   final isExec = r['isExecutive'] == true;
                   final isEven = i.isEven;
-                  final isExpanded = _expandedRows.contains(i);
+                  final matchedTasks = matches[i] ?? const <TaskModel>[];
+                  final isExpanded = matchedTasks.isNotEmpty ? !_searchCollapsedRows.contains(i) : (r['total'] as int) > 0 && _expandedRows.contains(i);
                   final rowBg = isExec ? const Color(0xFFF0F4FF) : isEven ? Colors.white : const Color(0xFFFAFAFA);
                   final total = r['total'] as int;
                   final completed = r['completed'] as int;
@@ -472,7 +696,7 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
                   final reason = r['depend_reason'] as String;
                   final hasDep = depends != '—';
                   final deptName = r['department'] as String;
-                  final unreadCount = _unreadByDept[deptName] ?? 0;
+                  final unreadCount = _showCompleted ? 0 : _unreadByDept[deptName] ?? 0;
 
                   return Column(
                     children: [
@@ -608,7 +832,7 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
                       ),
                       // Expanded task list
                       if (isExpanded)
-                        _expandedTaskSection(i, r),
+                        _expandedTaskSection(i, r, matchedTasks),
                     ],
                   );
                 }),
@@ -619,8 +843,8 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
     );
   }
 
-  Widget _expandedTaskSection(int index, Map<String, dynamic> stat) {
-    if (_loadingRows.contains(index)) {
+  Widget _expandedTaskSection(int index, Map<String, dynamic> stat, List<TaskModel> matchedTasks) {
+    if (matchedTasks.isEmpty && _loadingRows.contains(index)) {
       return Container(
         color: const Color(0xFFF8FAFC),
         padding: const EdgeInsets.all(20),
@@ -628,8 +852,9 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
       );
     }
 
-    final tasks = _rowTasks[index];
-    if (tasks == null || tasks.isEmpty) {
+    final allTasks = _rowTasks[index];
+    final tasks = matchedTasks.isNotEmpty ? matchedTasks : allTasks;
+    if (allTasks == null || tasks == null || tasks.isEmpty) {
       return Container(
         color: const Color(0xFFF8FAFC),
         padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 40),
@@ -637,6 +862,8 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
       );
     }
 
+    // Room for the Verify button next to the view icon
+    final actionWidth = tasks.any((t) => t.isCompleted && !t.isVerified) ? 122.0 : 44.0;
     final deptName = stat['department'] as String? ?? 'Department';
     final canShare = (widget.user.isMD || widget.user.isGM) &&
         stat['isExecutive'] != true &&
@@ -683,7 +910,9 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              '${tasks.length} task${tasks.length == 1 ? '' : 's'}',
+                              tasks.length < allTasks.length
+                                  ? '${tasks.length} of ${allTasks.length} tasks'
+                                  : '${tasks.length} task${tasks.length == 1 ? '' : 's'}',
                               style: const TextStyle(fontSize: 10, color: AppColors.slate500),
                             ),
                           ],
@@ -703,24 +932,24 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
                         horizontalInside: const BorderSide(color: AppColors.slate100),
                       ),
                       columnWidths: canShare
-                          ? const {
-                              0: FlexColumnWidth(0.3),
-                              1: FlexColumnWidth(0.7),
-                              2: FlexColumnWidth(2.0),
-                              3: FlexColumnWidth(0.7),
-                              4: FlexColumnWidth(1.0),
-                              5: FlexColumnWidth(1.0),
-                              6: FixedColumnWidth(92),
-                              7: FixedColumnWidth(44),
+                          ? {
+                              0: const FlexColumnWidth(0.3),
+                              1: const FlexColumnWidth(0.7),
+                              2: const FlexColumnWidth(2.0),
+                              3: const FlexColumnWidth(0.7),
+                              4: const FlexColumnWidth(1.0),
+                              5: const FlexColumnWidth(1.0),
+                              6: const FixedColumnWidth(92),
+                              7: FixedColumnWidth(actionWidth),
                             }
-                          : const {
-                              0: FlexColumnWidth(0.3),
-                              1: FlexColumnWidth(0.7),
-                              2: FlexColumnWidth(2.1),
-                              3: FlexColumnWidth(0.7),
-                              4: FlexColumnWidth(1.0),
-                              5: FlexColumnWidth(1.1),
-                              6: FixedColumnWidth(44),
+                          : {
+                              0: const FlexColumnWidth(0.3),
+                              1: const FlexColumnWidth(0.7),
+                              2: const FlexColumnWidth(2.1),
+                              3: const FlexColumnWidth(0.7),
+                              4: const FlexColumnWidth(1.0),
+                              5: const FlexColumnWidth(1.1),
+                              6: FixedColumnWidth(actionWidth),
                             },
                       children: [
                         TableRow(
@@ -765,7 +994,7 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
                         ...tasks.asMap().entries.map((e) {
                           final idx = e.key;
                           final t = e.value;
-                          final unread = !t.isRead;
+                          final unread = !t.isRead && !t.isVerified;
                           final sColor = t.isOverdue ? AppColors.red600 : t.status == 'completed' ? AppColors.emerald700 : t.status == 'in_progress' ? AppColors.blue700 : const Color(0xFFB45309);
                           final qMap = _rowQueryMap[index] ?? {};
                           final query = qMap[t.id];
@@ -858,7 +1087,29 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
                                   center: true,
                                 ),
                               _subDataCell(
-                                IconButton(
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (t.isCompleted && !t.isVerified) ...[
+                                      SizedBox(
+                                        height: 26,
+                                        child: ElevatedButton(
+                                          onPressed: _verifyingTasks.contains(t.id) ? null : () => _verifyTask(t),
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor: AppColors.emerald700,
+                                            foregroundColor: Colors.white,
+                                            minimumSize: const Size(0, 26),
+                                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                                            textStyle: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600),
+                                            elevation: 0,
+                                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
+                                          ),
+                                          child: const Text('Verify'),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                    ],
+                                    IconButton(
                                   onPressed: () {
                                     _markTaskRead(t);
                                     _showTaskDetailPopup(t);
@@ -871,6 +1122,8 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
                                     backgroundColor: AppColors.blue50,
                                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
                                   ),
+                                ),
+                                  ],
                                 ),
                                 center: true,
                               ),
@@ -938,7 +1191,9 @@ class _DashboardViewState extends State<DashboardView> with SingleTickerProvider
           _rowTasks.clear();
           _rowQueryMap.clear();
           _expandedRows.clear();
+          _searchTasksReady = false;
           _loadData();
+          if (_searchQuery.isNotEmpty) _loadSearchTasks();
         },
       ),
     );
@@ -1481,7 +1736,10 @@ class _DashboardTaskDetailDialogState extends State<_DashboardTaskDetailDialog> 
         _refreshTask();
       }
     });
-    _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) => _refreshTask());
+    _pollTimer = Timer.periodic(const Duration(seconds: 2), (timer) {
+      _refreshTask();
+      if (timer.tick % 5 == 0) _loadQueries();
+    });
     _taskChannel = supabase
         .channel('task-detail-${widget.task.id}')
         .onPostgresChanges(
@@ -1532,19 +1790,51 @@ class _DashboardTaskDetailDialogState extends State<_DashboardTaskDetailDialog> 
   }
 
   Future<void> _updateStatus(String newStatus) async {
+    // Sending back someone else's task needs a reason; reopening your own does not.
+    String? reason;
+    if (_task.isCompleted &&
+        (widget.currentUser.isMD || widget.currentUser.isGM) &&
+        _task.assignedTo != widget.currentUser.id) {
+      reason = await showReopenReasonDialog(context, _task);
+      if (reason == null) return;
+    }
     try {
-      await widget.taskService.updateTaskStatus(_task.id, newStatus);
+      if (reason != null) {
+        await widget.taskService.reopenTask(_task.id, reason);
+      } else {
+        await widget.taskService.updateTaskStatus(_task.id, newStatus);
+      }
       _syncBus?.notify(_task.id);
       if (mounted) {
         setState(() {
           _task = _task.copyWith(status: newStatus);
         });
+        await _refreshTask();
       }
       widget.onUpdated();
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Failed to update status: $e'), backgroundColor: AppColors.red600, behavior: SnackBarBehavior.floating),
+        );
+      }
+    }
+  }
+
+  Future<void> _verify() async {
+    try {
+      await widget.taskService.verifyTask(_task.id);
+      _syncBus?.notify(_task.id);
+      await _refreshTask();
+      widget.onUpdated();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to verify: ${e is PostgrestException ? e.message : e}'),
+            backgroundColor: AppColors.red600,
+            behavior: SnackBarBehavior.floating,
+          ),
         );
       }
     }
@@ -1860,6 +2150,7 @@ class _DashboardTaskDetailDialogState extends State<_DashboardTaskDetailDialog> 
   Widget build(BuildContext context) {
     final openQueries = _queries.where((q) => q.isOpen).toList();
     final sColor = _statusColor(_task);
+    final canWork = _task.canBeWorkedOnBy(widget.currentUser.id, widget.currentUser.executiveGroup);
 
     return Dialog(
       backgroundColor: Colors.transparent,
@@ -1904,6 +2195,7 @@ class _DashboardTaskDetailDialogState extends State<_DashboardTaskDetailDialog> 
                         const SizedBox(height: 8),
                         Text(_task.description!, style: const TextStyle(fontSize: 13, color: AppColors.slate600, height: 1.5)),
                       ],
+                      ReopenNotesBanner(task: _task),
                       const SizedBox(height: 20),
                       Container(
                         width: double.infinity,
@@ -1917,7 +2209,7 @@ class _DashboardTaskDetailDialogState extends State<_DashboardTaskDetailDialog> 
                           spacing: 24,
                           runSpacing: 14,
                           children: [
-                            _detailItem('Status', _task.isOverdue ? 'Overdue' : _statusLabel(_task.status), sColor),
+                            _detailItem('Status', _task.isOverdue ? 'Overdue' : _task.isVerified ? 'Verified' : _statusLabel(_task.status), sColor),
                             _detailItem('Priority', _task.priorityLabel, _task.priority == 'critical' ? AppColors.red600 : AppColors.slate900),
                             _detailItem('Department', _task.department, AppColors.slate900),
                             _detailItem('Created By', _task.assignedByName ?? 'Unknown', AppColors.slate900),
@@ -1933,22 +2225,38 @@ class _DashboardTaskDetailDialogState extends State<_DashboardTaskDetailDialog> 
                         spacing: 8,
                         runSpacing: 8,
                         children: [
-                          if (_task.status == 'pending')
+                          if (canWork && _task.status == 'pending')
                             _actionButton('Start Progress', Icons.play_arrow, AppColors.blue700, () => _updateStatus('in_progress')),
-                          if (_task.status == 'in_progress')
+                          if (canWork && _task.status == 'in_progress')
                             _actionButton(
                               'Mark Complete',
                               Icons.check_circle,
                               AppColors.emerald700,
-                              _task.isChecklistComplete ? () => _updateStatus('completed') : null,
+                              _task.isChecklistComplete && openQueries.isEmpty ? () => _updateStatus('completed') : null,
                             ),
-                          if (_task.status == 'completed')
+                          if (_task.isCompleted && !_task.isVerified && (widget.currentUser.isMD || widget.currentUser.isGM))
+                            _actionButton('Verify', Icons.verified_outlined, AppColors.emerald700, _verify),
+                          if (_task.isCompleted && (!_task.isVerified || widget.currentUser.isMD || widget.currentUser.isGM))
                             _actionButton('Reopen', Icons.replay, _amber700, () => _updateStatus('in_progress')),
                           if (_task.status != 'completed')
                             _actionButton('Raise Query', Icons.help_outline, _amber700, _showRaiseQueryDialog),
                         ],
                       ),
-                      if (_task.status == 'in_progress' && !_task.isChecklistComplete) ...[
+                      if (!_task.isCompleted && !canWork) ...[
+                        const SizedBox(height: 10),
+                        Text(
+                          'Only the ${_task.department} team can start or complete this task.',
+                          style: const TextStyle(fontSize: 12, color: AppColors.slate500),
+                        ),
+                      ],
+                      if (canWork && _task.status == 'in_progress' && openQueries.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        const Text(
+                          'Waiting for an answer to the open query below. You can complete this task after that.',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: _amber700),
+                        ),
+                      ],
+                      if (canWork && _task.status == 'in_progress' && !_task.isChecklistComplete) ...[
                         const SizedBox(height: 10),
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
@@ -2032,7 +2340,7 @@ class _DashboardTaskDetailDialogState extends State<_DashboardTaskDetailDialog> 
                                     return Padding(
                                       padding: EdgeInsets.only(bottom: i == total - 1 ? 0 : 6),
                                       child: InkWell(
-                                        onTap: () => _toggleChecklistItem(i),
+                                        onTap: canWork ? () => _toggleChecklistItem(i) : null,
                                         borderRadius: BorderRadius.circular(6),
                                         child: Container(
                                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -2133,83 +2441,13 @@ class _DashboardTaskDetailDialogState extends State<_DashboardTaskDetailDialog> 
     );
   }
 
-  Widget _queryCard(QueryModel query) {
-    final isOpen = query.isOpen;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: isOpen ? const Color(0xFFFFFBEB) : AppColors.slate50,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: isOpen ? const Color(0xFFFDE68A) : AppColors.slate200),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(isOpen ? Icons.help_outline : Icons.check_circle_outline, size: 14, color: isOpen ? _amber700 : AppColors.emerald700),
-              const SizedBox(width: 6),
-              Text(query.queryCode, style: const TextStyle(fontSize: 11, fontFamily: 'monospace', fontWeight: FontWeight.w600, color: AppColors.slate700)),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                decoration: BoxDecoration(
-                  color: isOpen ? const Color(0xFFFDE68A) : AppColors.emerald50,
-                  borderRadius: BorderRadius.circular(3),
-                ),
-                child: Text(query.status.toUpperCase(), style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: isOpen ? _amber700 : AppColors.emerald700)),
-              ),
-              const Spacer(),
-              if (isOpen && (query.assignedToUser == widget.currentUser.id || widget.currentUser.isMD))
-                SizedBox(
-                  height: 24,
-                  child: TextButton(
-                    onPressed: () async {
-                      await widget.queryService.resolveQuery(query.id);
-                      await _loadQueries();
-                      widget.onUpdated();
-                    },
-                    style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8), textStyle: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600)),
-                    child: const Text('Resolve'),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          if (query.assignedToDepartment != null)
-            Text(
-              'Depends on: ${query.assignedToDepartment}${query.assignedToName != null ? ' (${query.assignedToName})' : ''}',
-              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.blue800),
-            ),
-          const SizedBox(height: 2),
-          Text(query.reason, style: TextStyle(fontSize: 12, color: isOpen ? const Color(0xFF92400E) : AppColors.slate600, fontStyle: FontStyle.italic)),
-          const SizedBox(height: 4),
-          Text('Raised by ${query.raisedByName ?? 'Unknown'}', style: const TextStyle(fontSize: 10, color: AppColors.slate500)),
-          if (query.isResolved) ...[
-            const SizedBox(height: 4),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: AppColors.emerald50,
-                borderRadius: BorderRadius.circular(4),
-                border: Border.all(color: AppColors.emerald200),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.check_circle, size: 10, color: AppColors.emerald700),
-                  const SizedBox(width: 4),
-                  Text(
-                    'Resolved by ${query.assignedToName ?? 'Unknown'}',
-                    style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: AppColors.emerald700),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
+  Widget _queryCard(QueryModel query) => QueryCard(
+        query: query,
+        user: widget.currentUser,
+        userGroup: widget.currentUser.executiveGroup,
+        onAnswered: () {
+          if (mounted) _loadQueries();
+          widget.onUpdated();
+        },
+      );
 }

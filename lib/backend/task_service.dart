@@ -59,11 +59,15 @@ class TaskService {
         .toList();
   }
 
-  Future<List<TaskModel>> getTasksForUser(String userId) async {
+  /// Tasks assigned to or created by the user, plus those of their [department].
+  Future<List<TaskModel>> getTasksForUser(String userId, {String? department}) async {
+    final deptFilter = department == null
+        ? ''
+        : ',and(department.eq."${department.replaceAll(r'\', r'\\').replaceAll('"', r'\"')}",visibility.neq.md_private)';
     final data = await supabase
         .from('tasks')
         .select(_selectWithJoins)
-        .or('assigned_to.eq.$userId,assigned_by.eq.$userId')
+        .or('assigned_to.eq.$userId,assigned_by.eq.$userId$deptFilter')
         .order('created_at', ascending: false);
 
     return (data as List)
@@ -94,11 +98,21 @@ class TaskService {
   }
 
   Future<void> updateTaskStatus(String taskId, String status) async {
-    await supabase.from('tasks').update({'status': status}).eq('id', taskId);
+    await supabase.rpc('update_task_progress', params: {'p_task_id': taskId, 'p_status': status});
+  }
+
+  /// Moves a completed task to the Completed bucket. MD/GM only (enforced in the database).
+  Future<void> verifyTask(String taskId) async {
+    await supabase.rpc('verify_task', params: {'p_task_id': taskId});
+  }
+
+  /// Sends a completed task back to In Progress. MD/GM only (enforced in the database).
+  Future<void> reopenTask(String taskId, String reason) async {
+    await supabase.rpc('reopen_task', params: {'p_task_id': taskId, 'p_reason': reason});
   }
 
   Future<void> updateChecklist(String taskId, List<String> checklist) async {
-    await supabase.from('tasks').update({'checklist': jsonEncode(checklist)}).eq('id', taskId);
+    await supabase.rpc('update_task_progress', params: {'p_task_id': taskId, 'p_checklist': checklist});
   }
 
   Future<List<TaskModel>> getTasksAssignedTo(String userId) async {
@@ -166,10 +180,11 @@ class TaskService {
   }
 
   /// Department performance matrix data (includes MD & GM rows + all departments)
-  Future<List<Map<String, dynamic>>> getDepartmentStats() async {
+  /// With [verified], counts only the Completed bucket; otherwise everything else.
+  Future<List<Map<String, dynamic>>> getDepartmentStats({bool verified = false}) async {
     final results = await Future.wait([
       supabase.from('tasks').select(
-          'department, status, assigned_to, depends_on_department, depends_on_user, depend_reason, due_date, assignee:profiles!tasks_assigned_to_fkey(full_name, department_id, role_id)'),
+          'department, status, verified_at, assigned_to, depends_on_department, depends_on_user, depend_reason, due_date, assignee:profiles!tasks_assigned_to_fkey(full_name, department_id, role_id)'),
       supabase
           .from('profiles')
           .select('id, full_name, department_id, role_id')
@@ -221,6 +236,7 @@ class TaskService {
     final gmAgg = _DeptAgg();
 
     for (final row in rows) {
+      if ((row['verified_at'] != null) != verified) continue;
       final dept = row['department'] as String;
       final assignedTo = row['assigned_to'] as String?;
       final status = row['status'] as String;

@@ -14,6 +14,7 @@ import '../roles/roles_view.dart';
 import '../rr/rr_view.dart';
 import '../settings/settings_view.dart';
 import '../tasks/create_task_dialog.dart';
+import '../tasks/query_widgets.dart';
 import '../tasks/tasks_view.dart';
 import '../users/users_view.dart';
 
@@ -395,6 +396,10 @@ class _AppShellState extends State<AppShell> {
             ),
           ],
           const Spacer(),
+          if (_user != null) ...[
+            QueryInboxButton(key: ValueKey('queries-${_user!.id}'), user: _user!),
+            const SizedBox(width: 8),
+          ],
           if (_user != null && (_user!.isMD || _user!.isGM)) ...[
             _reminderBell(),
             const SizedBox(width: 8),

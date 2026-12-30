@@ -3,7 +3,7 @@ import 'supabase_client.dart';
 
 class QueryService {
   static const _selectWithJoins =
-      '*, raiser:profiles!queries_raised_by_fkey(full_name), assignee:profiles!queries_assigned_to_user_fkey(full_name), task:tasks!queries_task_id_fkey(title)';
+      '*, raiser:profiles!queries_raised_by_fkey(full_name), assignee:profiles!queries_assigned_to_user_fkey(full_name), task:tasks!queries_task_id_fkey(title, task_code, description, department, assigned_to)';
 
   Future<String> _generateQueryCode() async {
     final result = await supabase.rpc('generate_query_code');
@@ -80,12 +80,23 @@ class QueryService {
         .toList();
   }
 
-  Future<void> resolveQuery(String queryId, {String? resolution}) async {
-    final update = <String, dynamic>{'status': 'resolved'};
-    if (resolution != null && resolution.isNotEmpty) {
-      update['resolution'] = resolution;
-    }
-    await supabase.from('queries').update(update).eq('id', queryId);
+  /// All open queries plus those answered in the last 14 days.
+  Future<List<QueryModel>> getRecentQueries() async {
+    final since = DateTime.now().toUtc().subtract(const Duration(days: 14)).toIso8601String();
+    final data = await supabase
+        .from('queries')
+        .select(_selectWithJoins)
+        .or('status.eq.open,resolved_at.gte.$since')
+        .order('created_at', ascending: false);
+
+    return (data as List)
+        .map((e) => QueryModel.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  /// Answers a query (who may do so is enforced in the database).
+  Future<void> resolveQuery(String queryId, String resolution) async {
+    await supabase.rpc('resolve_query', params: {'p_query_id': queryId, 'p_resolution': resolution});
   }
 
   Future<void> escalateQuery(String queryId) async {
