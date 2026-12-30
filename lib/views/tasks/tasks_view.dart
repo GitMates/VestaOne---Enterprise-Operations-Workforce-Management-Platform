@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../backend/department_service.dart';
@@ -10,6 +12,8 @@ import '../../models/employee_model.dart';
 import '../../models/query_model.dart';
 import '../../models/task_model.dart';
 import '../../theme/app_theme.dart';
+import 'query_widgets.dart';
+import 'reopen_notes.dart';
 
 class TasksView extends StatefulWidget {
   final EmployeeModel currentUser;
@@ -42,6 +46,13 @@ class _TasksViewState extends State<TasksView> with SingleTickerProviderStateMix
   Set<String> _queryTaskIds = {};
   bool _loading = true;
 
+  /// Name of the user's department (or executive group); its tasks are theirs to work on.
+  String? _userGroup;
+
+  // Keeps the open task's queries current so an answer unlocks Mark Complete
+  Timer? _queryTimer;
+  String? _selectedTaskId;
+
   late AnimationController _blinkCtrl;
 
   bool get _isMD => widget.currentUser.isMD;
@@ -54,10 +65,15 @@ class _TasksViewState extends State<TasksView> with SingleTickerProviderStateMix
       duration: const Duration(milliseconds: 800),
     )..repeat(reverse: true);
     _loadData();
+    _queryTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      final id = _selectedTaskId;
+      if (id != null) _loadQueriesForTask(id, refresh: true);
+    });
   }
 
   @override
   void dispose() {
+    _queryTimer?.cancel();
     _blinkCtrl.dispose();
     super.dispose();
   }
@@ -74,20 +90,23 @@ class _TasksViewState extends State<TasksView> with SingleTickerProviderStateMix
   Future<void> _loadData() async {
     setState(() => _loading = true);
     try {
+      final departments = await _deptService.getActiveDepartments();
+      final group = widget.currentUser.executiveGroup ??
+          departments.where((d) => d.id == widget.currentUser.departmentId).firstOrNull?.name;
       final results = await Future.wait([
         _isMD || widget.currentUser.isGM
             ? _taskService.getAllTasks()
-            : _taskService.getTasksForUser(widget.currentUser.id),
-        _deptService.getActiveDepartments(),
+            : _taskService.getTasksForUser(widget.currentUser.id, department: group),
         _employeeService.getAllEmployees(),
         _queryService.getQueriesAssignedToUser(widget.currentUser.id),
       ]);
-      final assignedQueries = (results[3] as List<QueryModel>).where((q) => q.isOpen).toList();
+      final assignedQueries = (results[2] as List<QueryModel>).where((q) => q.isOpen).toList();
       final tasks = results[0] as List<TaskModel>;
       setState(() {
         _tasks = tasks;
-        _departments = results[1] as List<DepartmentModel>;
-        _employees = (results[2] as List<EmployeeModel>).where((e) => e.isActive).toList();
+        _departments = departments;
+        _userGroup = group;
+        _employees = (results[1] as List<EmployeeModel>).where((e) => e.isActive).toList();
         _queryTaskIds = assignedQueries.map((q) => q.taskId).toSet();
         _loading = false;
       });
@@ -128,11 +147,11 @@ class _TasksViewState extends State<TasksView> with SingleTickerProviderStateMix
     }).toList();
   }
 
-  Future<void> _loadQueriesForTask(String taskId) async {
-    if (_taskQueries.containsKey(taskId)) return;
+  Future<void> _loadQueriesForTask(String taskId, {bool refresh = false}) async {
+    if (!refresh && _taskQueries.containsKey(taskId)) return;
     try {
       final queries = await _queryService.getQueriesForTask(taskId);
-      setState(() => _taskQueries[taskId] = queries);
+      if (mounted) setState(() => _taskQueries[taskId] = queries);
     } catch (_) {}
   }
 
@@ -376,8 +395,20 @@ class _TasksViewState extends State<TasksView> with SingleTickerProviderStateMix
   }
 
   Future<void> _updateStatus(TaskModel task, String newStatus) async {
+    // Sending back someone else's task needs a reason; reopening your own does not.
+    String? reason;
+    if (task.isCompleted &&
+        (widget.currentUser.isMD || widget.currentUser.isGM) &&
+        task.assignedTo != widget.currentUser.id) {
+      reason = await showReopenReasonDialog(context, task);
+      if (reason == null) return;
+    }
     try {
-      await _taskService.updateTaskStatus(task.id, newStatus);
+      if (reason != null) {
+        await _taskService.reopenTask(task.id, reason);
+      } else {
+        await _taskService.updateTaskStatus(task.id, newStatus);
+      }
       _loadData();
     } catch (e) {
       if (mounted) {
@@ -416,6 +447,7 @@ class _TasksViewState extends State<TasksView> with SingleTickerProviderStateMix
     final filtered = _filtered;
     final selected = _selectedIndex != null && _selectedIndex! < filtered.length ? filtered[_selectedIndex!] : null;
 
+    _selectedTaskId = selected?.id;
     if (selected != null) _loadQueriesForTask(selected.id);
 
     return SingleChildScrollView(
@@ -648,7 +680,10 @@ class _TasksViewState extends State<TasksView> with SingleTickerProviderStateMix
 
   Widget _taskCard(TaskModel task, int index, bool isSelected) {
     final statusInfo = _statusStyle(task);
-    final isUnread = !task.isRead;
+    // Only the assignee can clear NEW, so don't show it to the rest of the department.
+    final user = widget.currentUser;
+    final isUnread = !task.isRead &&
+        (user.isMD || user.isGM || task.assignedTo == user.id || task.assignedBy == user.id);
 
     if (isUnread && !isSelected) {
       return AnimatedBuilder(
@@ -737,6 +772,15 @@ class _TasksViewState extends State<TasksView> with SingleTickerProviderStateMix
               Text(task.title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.slate900)),
               const SizedBox(height: 3),
               Text('Assigned to ${task.assignedToName ?? 'Unknown'} · ${task.priorityLabel}', style: const TextStyle(fontSize: 12, color: AppColors.slate600)),
+              if (task.reopenNotes.isNotEmpty && !task.isCompleted) ...[
+                const SizedBox(height: 6),
+                Text(
+                  'Sent back by ${task.reopenNotes.last.byRole}: ${task.reopenNotes.last.reason}',
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: _amber700),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
               if (_queryTaskIds.contains(task.id)) ...[
                 const SizedBox(height: 6),
                 Container(
@@ -802,6 +846,7 @@ class _TasksViewState extends State<TasksView> with SingleTickerProviderStateMix
     final statusInfo = _statusStyle(task);
     final queries = _taskQueries[task.id] ?? [];
     final openQueries = queries.where((q) => q.isOpen).toList();
+    final canWork = task.canBeWorkedOnBy(widget.currentUser.id, _userGroup);
 
     return Container(
       decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8), border: Border.all(color: AppColors.slate200)),
@@ -829,6 +874,7 @@ class _TasksViewState extends State<TasksView> with SingleTickerProviderStateMix
                   const SizedBox(height: 8),
                   Text(task.description!, style: const TextStyle(fontSize: 13, color: AppColors.slate600, height: 1.5)),
                 ],
+                ReopenNotesBanner(task: task),
                 const SizedBox(height: 20),
                 _detailGrid(task, statusInfo),
                 const SizedBox(height: 20),
@@ -838,21 +884,35 @@ class _TasksViewState extends State<TasksView> with SingleTickerProviderStateMix
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    if (task.status == 'pending')
+                    if (canWork && task.status == 'pending')
                       _actionButton('Start Progress', Icons.play_arrow, AppColors.blue700, () => _updateStatus(task, 'in_progress')),
-                    if (task.status == 'in_progress')
+                    if (canWork && task.status == 'in_progress')
                       _actionButton(
                         'Mark Complete',
                         Icons.check_circle,
                         AppColors.emerald700,
-                        task.isChecklistComplete ? () => _updateStatus(task, 'completed') : null,
+                        task.isChecklistComplete && openQueries.isEmpty ? () => _updateStatus(task, 'completed') : null,
                       ),
-                    if (task.status == 'completed')
+                    if (task.status == 'completed' && (!task.isVerified || widget.currentUser.isMD || widget.currentUser.isGM))
                       _actionButton('Reopen', Icons.replay, _amber700, () => _updateStatus(task, 'in_progress')),
                     if (task.status != 'completed')
                       _actionButton('Raise Query', Icons.help_outline, _amber700, () => _showRaiseQueryDialog(task)),
                   ],
                 ),
+                if (!task.isCompleted && !canWork) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    'Only the ${task.department} team can start or complete this task.',
+                    style: const TextStyle(fontSize: 12, color: AppColors.slate500),
+                  ),
+                ],
+                if (canWork && task.status == 'in_progress' && openQueries.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Waiting for an answer to the open query below. You can complete this task after that.',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: _amber700),
+                  ),
+                ],
                 if (task.checklist.isNotEmpty) ...[
                   const SizedBox(height: 20),
                   Row(
@@ -872,7 +932,7 @@ class _TasksViewState extends State<TasksView> with SingleTickerProviderStateMix
                     final checked = item.startsWith('[x] ');
                     final label = checked ? item.substring(4) : item.startsWith('[ ] ') ? item.substring(4) : item;
                     return InkWell(
-                      onTap: () => _toggleChecklistItem(task, i),
+                      onTap: canWork ? () => _toggleChecklistItem(task, i) : null,
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 4),
                         child: Row(
@@ -924,83 +984,12 @@ class _TasksViewState extends State<TasksView> with SingleTickerProviderStateMix
     );
   }
 
-  Widget _queryCard(QueryModel query) {
-    final isOpen = query.isOpen;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: isOpen ? const Color(0xFFFFFBEB) : AppColors.slate50,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: isOpen ? const Color(0xFFFDE68A) : AppColors.slate200),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(isOpen ? Icons.help_outline : Icons.check_circle_outline, size: 14, color: isOpen ? _amber700 : AppColors.emerald700),
-              const SizedBox(width: 6),
-              Text(query.queryCode, style: const TextStyle(fontSize: 11, fontFamily: 'monospace', fontWeight: FontWeight.w600, color: AppColors.slate700)),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                decoration: BoxDecoration(
-                  color: isOpen ? const Color(0xFFFDE68A) : AppColors.emerald50,
-                  borderRadius: BorderRadius.circular(3),
-                ),
-                child: Text(query.status.toUpperCase(), style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: isOpen ? _amber700 : AppColors.emerald700)),
-              ),
-              const Spacer(),
-              if (isOpen && (query.assignedToUser == widget.currentUser.id || _isMD))
-                SizedBox(
-                  height: 24,
-                  child: TextButton(
-                    onPressed: () async {
-                      await _queryService.resolveQuery(query.id);
-                      _taskQueries.remove(query.taskId);
-                      _loadQueriesForTask(query.taskId);
-                    },
-                    style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8), textStyle: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600)),
-                    child: const Text('Resolve'),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          if (query.assignedToDepartment != null)
-            Text('Depends on: ${query.assignedToDepartment}${query.assignedToName != null ? ' (${query.assignedToName})' : ''}',
-                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.blue800)),
-          const SizedBox(height: 2),
-          Text(query.reason, style: TextStyle(fontSize: 12, color: isOpen ? const Color(0xFF92400E) : AppColors.slate600, fontStyle: FontStyle.italic)),
-          const SizedBox(height: 4),
-          Text('Raised by ${query.raisedByName ?? 'Unknown'}', style: const TextStyle(fontSize: 10, color: AppColors.slate500)),
-          if (query.isResolved) ...[
-            const SizedBox(height: 4),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: AppColors.emerald50,
-                borderRadius: BorderRadius.circular(4),
-                border: Border.all(color: AppColors.emerald200),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.check_circle, size: 10, color: AppColors.emerald700),
-                  const SizedBox(width: 4),
-                  Text(
-                    'Resolved by ${query.assignedToName ?? 'Unknown'}',
-                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: AppColors.emerald700),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
+  Widget _queryCard(QueryModel query) => QueryCard(
+        query: query,
+        user: widget.currentUser,
+        userGroup: _userGroup,
+        onAnswered: () => _loadQueriesForTask(query.taskId, refresh: true),
+      );
 
   Widget _detailGrid(TaskModel task, _StatusStyle statusInfo) {
     return Container(

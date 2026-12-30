@@ -1,5 +1,22 @@
 import 'dart:convert';
 
+/// Why the MD/GM sent a completed task back.
+class ReopenNote {
+  final String reason;
+  final String byName;
+  final String byRole;
+  final DateTime at;
+
+  ReopenNote({required this.reason, required this.byName, required this.byRole, required this.at});
+
+  factory ReopenNote.fromJson(Map<String, dynamic> json) => ReopenNote(
+        reason: json['reason'] as String? ?? '',
+        byName: json['by_name'] as String? ?? 'Unknown',
+        byRole: json['by_role'] as String? ?? '',
+        at: DateTime.parse(json['at'] as String).toLocal(),
+      );
+}
+
 class TaskModel {
   final String id;
   final String taskCode;
@@ -20,6 +37,8 @@ class TaskModel {
   final String? dependsOnUser;
   final String? dependReason;
   final bool isRead;
+  final DateTime? verifiedAt;
+  final List<ReopenNote> reopenNotes;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -48,6 +67,8 @@ class TaskModel {
     this.dependsOnUser,
     this.dependReason,
     this.isRead = false,
+    this.verifiedAt,
+    this.reopenNotes = const [],
     required this.createdAt,
     required this.updatedAt,
     this.assignedToName,
@@ -92,6 +113,11 @@ class TaskModel {
       dependsOnUser: json['depends_on_user'] as String?,
       dependReason: json['depend_reason'] as String?,
       isRead: json['is_read'] as bool? ?? false,
+      reopenNotes: [
+        for (final n in json['reopen_notes'] as List? ?? const [])
+          ReopenNote.fromJson(Map<String, dynamic>.from(n as Map)),
+      ],
+      verifiedAt: json['verified_at'] == null ? null : DateTime.parse(json['verified_at'] as String),
       createdAt: DateTime.parse(json['created_at'] as String),
       updatedAt: DateTime.parse(json['updated_at'] as String),
       assignedToName: assignee?['full_name'] as String?,
@@ -107,8 +133,14 @@ class TaskModel {
     return endOfDueDate.isBefore(now);
   }
 
+  /// The assignee and members of the task's department may start, complete or
+  /// tick off a task (enforced in the database).
+  bool canBeWorkedOnBy(String userId, String? userGroup) => assignedTo == userId || department == userGroup;
+
   bool get isPending => status == 'pending';
   bool get isCompleted => status == 'completed';
+  /// Completed and verified by the MD/GM, i.e. in the Completed bucket.
+  bool get isVerified => isCompleted && verifiedAt != null;
   bool get isInProgress => status == 'in_progress';
   bool get isChecklistComplete =>
       checklist.isEmpty || checklist.every((c) => c.startsWith('[x] '));
@@ -134,6 +166,8 @@ class TaskModel {
       dependsOnUser: dependsOnUser,
       dependReason: dependReason,
       isRead: isRead ?? this.isRead,
+      reopenNotes: reopenNotes,
+      verifiedAt: (status ?? this.status) == 'completed' ? verifiedAt : null,
       createdAt: createdAt,
       updatedAt: updatedAt,
       assignedToName: assignedToName,

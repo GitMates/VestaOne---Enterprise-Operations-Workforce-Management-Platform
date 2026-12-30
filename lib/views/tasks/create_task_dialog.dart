@@ -65,7 +65,8 @@ class _CreateTaskDialogState extends State<CreateTaskDialog> {
   List<String> get _priorityOptions {
     final base = ['Low', 'Medium', 'High', 'Critical'];
     if (_isMD && _isAssignToSelf) {
-      return [...base, 'Meetings & Appointments', 'Personal Task', 'Clients', 'Follow Ups'];
+      // Personal tasks, clients and follow ups are added from their dashboard cards
+      return [...base, 'Meetings & Appointments'];
     }
     if (_isGM && _isAssignToMD) {
       return [...base, 'Meetings & Appointments'];
@@ -241,6 +242,20 @@ class _CreateTaskDialogState extends State<CreateTaskDialog> {
     if (deptModel.isEmpty) return [];
     final deptId = deptModel.first.id;
     return _employees.where((e) => e.departmentId == deptId).toList();
+  }
+
+  /// A private task is always the MD's own, so it is locked to the MD.
+  void _togglePrivate() {
+    if (_isPrivate) {
+      setState(() => _isPrivate = false);
+      return;
+    }
+    if (_department != 'Managing Director') _onDepartmentChanged('Managing Director');
+    setState(() {
+      _assignToId = widget.currentUser.id;
+      _assignToLabel = 'Self (${widget.currentUser.fullName})';
+      _isPrivate = true;
+    });
   }
 
   void _onDepartmentChanged(String dept) {
@@ -496,7 +511,7 @@ class _CreateTaskDialogState extends State<CreateTaskDialog> {
                       if (_isMD && _isAssignToSelf) ...[
                         const SizedBox(height: 12),
                         InkWell(
-                          onTap: () => setState(() => _isPrivate = !_isPrivate),
+                          onTap: _togglePrivate,
                           borderRadius: BorderRadius.circular(6),
                           child: Container(
                             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -740,6 +755,8 @@ class _CreateTaskDialogState extends State<CreateTaskDialog> {
     final deptNames = _departmentNames;
     final isExec = _isMD || widget.currentUser.isGM;
     return PopupMenuButton<String>(
+      enabled: !_isPrivate,
+      tooltip: _isPrivate ? 'Private tasks are only for you' : 'Select department',
       onSelected: (v) {
         if (v == '__add__') {
           _showAddDepartmentDialog();
@@ -838,7 +855,7 @@ class _CreateTaskDialogState extends State<CreateTaskDialog> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         decoration: BoxDecoration(
-          color: Colors.white,
+          color: _isPrivate ? AppColors.slate50 : Colors.white,
           borderRadius: BorderRadius.circular(6),
           border: Border.all(color: AppColors.slate300),
         ),
@@ -856,7 +873,7 @@ class _CreateTaskDialogState extends State<CreateTaskDialog> {
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-            const Icon(Icons.unfold_more, size: 16, color: AppColors.slate400),
+            Icon(_isPrivate ? Icons.lock_outline : Icons.unfold_more, size: 16, color: AppColors.slate400),
           ],
         ),
       ),

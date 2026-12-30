@@ -9,6 +9,7 @@ import '../../backend/task_service.dart';
 import '../../models/task_model.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/task_sync_helper.dart';
+import 'reopen_notes.dart';
 
 class SharedTaskPage extends StatefulWidget {
   final String departmentSlug;
@@ -207,7 +208,9 @@ class _SharedTaskPageState extends State<SharedTaskPage> {
             'p_status': newStatus,
           },
         );
-      } catch (_) {
+      } on PostgrestException catch (e) {
+        // P0001: refused by a task rule, e.g. an open query. Don't retry.
+        if (e.code == 'P0001') rethrow;
         await _taskService.updateTaskStatus(task.id, newStatus);
       }
       _syncBus?.notify(task.id);
@@ -232,7 +235,7 @@ class _SharedTaskPageState extends State<SharedTaskPage> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to update status: $e'),
+            content: Text('Failed to update status: ${e is PostgrestException ? e.message : e}'),
             backgroundColor: AppColors.red600,
             behavior: SnackBarBehavior.floating,
           ),
@@ -489,6 +492,7 @@ class _SharedTaskPageState extends State<SharedTaskPage> {
                     style: const TextStyle(fontSize: 13, color: AppColors.slate600, height: 1.5),
                   ),
                 ],
+                ReopenNotesBanner(task: task),
                 const SizedBox(height: 18),
                 Container(
                   width: double.infinity,

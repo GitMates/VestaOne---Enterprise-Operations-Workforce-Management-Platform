@@ -16,6 +16,11 @@ class QueryModel {
   final String? raisedByName;
   final String? assignedToName;
   final String? taskTitle;
+  final String? taskCode;
+  final String? taskDescription;
+  final String? taskDepartment;
+  final String? taskAssignedTo;
+  final String? resolvedByName;
 
   QueryModel({
     required this.id,
@@ -33,6 +38,11 @@ class QueryModel {
     this.raisedByName,
     this.assignedToName,
     this.taskTitle,
+    this.taskCode,
+    this.taskDescription,
+    this.taskDepartment,
+    this.taskAssignedTo,
+    this.resolvedByName,
   });
 
   factory QueryModel.fromJson(Map<String, dynamic> json) {
@@ -58,8 +68,18 @@ class QueryModel {
       raisedByName: raiser?['full_name'] as String?,
       assignedToName: assignee?['full_name'] as String?,
       taskTitle: task?['title'] as String?,
+      taskCode: task?['task_code'] as String?,
+      taskDescription: task?['description'] as String?,
+      taskDepartment: task?['department'] as String?,
+      taskAssignedTo: task?['assigned_to'] as String?,
+      resolvedByName: json['resolved_by_name'] as String?,
     );
   }
+
+  /// Whether this query waits on the user: they are named or, when nobody is
+  /// named, it was sent to their department.
+  bool isFor(String userId, String? userGroup) =>
+      assignedToUser == userId || (assignedToUser == null && userGroup != null && assignedToDepartment == userGroup);
 
   bool get isOpen => status == 'open';
   bool get isResolved => status == 'resolved';
